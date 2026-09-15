@@ -4,7 +4,7 @@ from django.urls import path, include, reverse_lazy
 from django.conf import settings
 from django.conf.urls.static import static
 from accounts import views as acc_views
-from accounts import exam_officer_views, app_manager_views
+from accounts import exam_officer_views, app_manager_views, bursar_views
 
 urlpatterns = [
     # Short login URLs (no prefix)
@@ -12,6 +12,7 @@ urlpatterns = [
     path('staff/', acc_views.staff_login, name='staff_login'),
     path('exam/', exam_officer_views.exam_officer_login, name='exam_officer_login'),
     path('manager/', app_manager_views.app_manager_login, name='app_manager_login'),
+    path('bursar/', bursar_views.bursar_login, name='bursar_login'),
 
     # Forgot password (shared across every login type -- one User table)
     path('forgot-password/', auth_views.PasswordResetView.as_view(
