@@ -396,3 +396,85 @@ class StudentPasswordResetAtScaleTests(StudentPasswordResetAdminTests.__base__):
         self.assertEqual(hops, 30)  # 1200 / 40
         wrong = [u.username for u in User.objects.filter(user_type='student') if not u.check_password(u.id_number)]
         self.assertEqual(wrong, [])
+
+
+class LoginErrorMessageTests(TestCase):
+    """Browsers submit login forms as application/x-www-form-urlencoded; errors must come back
+    as the login page with a toast, never a raw JSON body."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.student = User.objects.create_user(username='LCE/NCE/BED/24/0100', id_number='LCE/NCE/BED/24/0100',
+                                               password='StudentPass1!', user_type='student', is_verified=True)
+        cls.unverified = User.objects.create_user(username='LCE/NCE/BED/24/0101', id_number='LCE/NCE/BED/24/0101',
+                                                  password='StudentPass1!', user_type='student', is_verified=False)
+        cls.staff = User.objects.create_user(username='staffjoe', password='StaffPass1!', user_type='staff', is_verified=True)
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def browser_post(self, url_name, username, password, follow=False):
+        from urllib.parse import urlencode
+        return self.client.post(reverse(url_name), urlencode({'username': username, 'password': password}),
+                                content_type='application/x-www-form-urlencoded', follow=follow)
+
+    def assert_login_page_with_toast(self, response, text):
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response['Content-Type'].startswith('text/html'))
+        self.assertNotIn(b'{"error"', response.content)
+        self.assertContains(response, 'new Noty(')
+        self.assertContains(response, text)
+
+    def test_student_wrong_password(self):
+        response = self.browser_post('student_login', 'LCE/NCE/BED/24/0100', 'wrong')
+        self.assert_login_page_with_toast(response, 'Invalid ID number or password.')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_student_unknown_id(self):
+        response = self.browser_post('student_login', 'LCE/NOPE/1', 'wrong')
+        self.assert_login_page_with_toast(response, 'Invalid ID number or password.')
+
+    def test_student_unverified(self):
+        response = self.browser_post('student_login', 'LCE/NCE/BED/24/0101', 'StudentPass1!')
+        self.assert_login_page_with_toast(response, 'Your account is not verified')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_staff_on_student_page(self):
+        response = self.browser_post('student_login', 'staffjoe', 'StaffPass1!')
+        self.assert_login_page_with_toast(response, 'Only students are allowed to log in here.')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_student_correct_login(self):
+        response = self.browser_post('student_login', 'LCE/NCE/BED/24/0100', 'StudentPass1!')
+        self.assertRedirects(response, reverse('dashboard:student_dashboard'), fetch_redirect_response=False)
+        self.assertEqual(self.client.session['_auth_user_id'], str(self.student.pk))
+
+    def test_student_rate_limited(self):
+        from unittest import mock
+        # The limit counts per clock-aligned minute; pin the clock so the test can't straddle a window.
+        with mock.patch('django_ratelimit.core.time.time', return_value=1_800_000_010):
+            self._exceed_rate_limit()
+
+    def _exceed_rate_limit(self):
+        for _ in range(5):
+            self.browser_post('student_login', 'LCE/NCE/BED/24/0100', 'wrong')
+        response = self.browser_post('student_login', 'LCE/NCE/BED/24/0100', 'StudentPass1!')
+        self.assertEqual(response.status_code, 429)
+        self.assertContains(response, 'Too many login attempts', status_code=429)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_staff_wrong_password(self):
+        response = self.browser_post('staff_login', 'staffjoe', 'wrong', follow=True)
+        self.assertRedirects(response, reverse('staff_login'))
+        self.assert_login_page_with_toast(response, 'Invalid username or password.')
+
+    def test_student_on_staff_page(self):
+        response = self.browser_post('staff_login', 'LCE/NCE/BED/24/0100', 'StudentPass1!', follow=True)
+        self.assert_login_page_with_toast(response, 'Only staffs are allowed to log in here.')
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_staff_correct_login(self):
+        response = self.browser_post('staff_login', 'staffjoe', 'StaffPass1!')
+        self.assertRedirects(response, reverse('dashboard:staff_dashboard'), fetch_redirect_response=False)
+        self.assertEqual(self.client.session['_auth_user_id'], str(self.staff.pk))

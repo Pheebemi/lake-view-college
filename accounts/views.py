@@ -35,47 +35,20 @@ def student_login(request):
             messages.error(request, "Too many login attempts. Please wait a minute and try again.")
             return render(request, 'accounts/student_login.html', status=429)
 
-        # Check if this is a JSON request from API
-        if request.content_type == 'application/x-www-form-urlencoded':
-            # Get credentials from form data (API request)
-            id_number = request.POST.get('username')
-            password = request.POST.get('password')
-        else:
-            # Regular form request
-            id_number = request.POST.get('username')
-            password = request.POST.get('password')
-
-        # Authenticate the user
+        id_number = request.POST.get('username')
+        password = request.POST.get('password')
         user = authenticate(request, username=id_number, password=password)
 
-        if user is not None:
-            if user.is_verified:  # Ensure the student is verified
-                if user.user_type == 'student':  # Check if the user is a student
-                    login(request, user)
-                    # Check if this is an API request
-                    if request.content_type == 'application/x-www-form-urlencoded':
-                        # API request - redirect to dashboard
-                        return redirect(reverse('dashboard:student_dashboard'))
-                    else:
-                        # Regular form request
-                        messages.success(request, f"Student Login as '{request.user.username}' 🙌")
-                        return redirect(reverse('dashboard:student_dashboard'))
-                else:
-                    if request.content_type == 'application/x-www-form-urlencoded':
-                        # Return JSON error for API
-                        return JsonResponse({'error': 'Only students are allowed to log in here.'}, status=400)
-                    else:
-                        messages.error(request, "Only students are allowed to log in here.")
-            else:
-                if request.content_type == 'application/x-www-form-urlencoded':
-                    return JsonResponse({'error': 'Your account is not verified. Contact the admin.'}, status=400)
-                else:
-                    messages.error(request, "Your account is not verified. Contact the admin.")
+        if user is None:
+            messages.error(request, "Invalid ID number or password.")
+        elif not user.is_verified:
+            messages.error(request, "Your account is not verified. Contact the admin.")
+        elif user.user_type != 'student':
+            messages.error(request, "Only students are allowed to log in here.")
         else:
-            if request.content_type == 'application/x-www-form-urlencoded':
-                return JsonResponse({'error': 'Invalid ID number or password.'}, status=400)
-            else:
-                messages.error(request, "Invalid ID number or password.")
+            login(request, user)
+            messages.success(request, f"Student Login as '{request.user.username}' 🙌")
+            return redirect(reverse('dashboard:student_dashboard'))
 
     return render(request, 'accounts/student_login.html')
 
@@ -88,51 +61,24 @@ def staff_login(request):
             messages.error(request, "Too many login attempts. Please wait a minute and try again.")
             return render(request, 'accounts/staff_login.html', status=429)
 
-        # Check if this is a JSON request from API
-        if request.content_type == 'application/x-www-form-urlencoded':
-            # Get credentials from form data (API request)
-            username = request.POST.get('username')
-            password = request.POST.get('password')
-        else:
-            # Regular form request
-            username = request.POST.get('username')
-            password = request.POST.get('password')
-
+        username = request.POST.get('username')
+        password = request.POST.get('password')
         user = authenticate(request, username=resolve_login_username(username), password=password)
-        if user is not None:
-            if user.is_verified:
-                if user.user_type in ('staff', 'admin'):
-                    login(request, user)
-                    dashboard_url = 'dashboard:admin_dashboard' if user.user_type == 'admin' else 'dashboard:staff_dashboard'
-                    # Check if this is an API request
-                    if request.content_type == 'application/x-www-form-urlencoded':
-                        # API request - redirect to dashboard
-                        return redirect(reverse(dashboard_url))
-                    else:
-                        # Regular form request
-                        messages.info(request, f'Staff Login as {request.user.username}')
-                        return redirect(reverse(dashboard_url))
-                else:
-                    if request.content_type == 'application/x-www-form-urlencoded':
-                        # Return JSON error for API
-                        return JsonResponse({'error': 'Only staff members are allowed to log in here.'}, status=400)
-                    else:
-                        messages.error(request, "Only staffs are allowed to log in here.")
-                        return redirect('staff_login')
-            else:
-                if request.content_type == 'application/x-www-form-urlencoded':
-                    return JsonResponse({'error': 'Your account is not verified. Contact the admin.'}, status=400)
-                else:
-                    messages.warning(request, 'Your account is not verified. Contact the admin.')
-                    return redirect('staff_login')
+
+        if user is None:
+            messages.error(request, 'Invalid username or password.')
+        elif not user.is_verified:
+            messages.warning(request, 'Your account is not verified. Contact the admin.')
+        elif user.user_type not in ('staff', 'admin'):
+            messages.error(request, "Only staffs are allowed to log in here.")
         else:
-            if request.content_type == 'application/x-www-form-urlencoded':
-                return JsonResponse({'error': 'Invalid username or password.'}, status=400)
-            else:
-                messages.warning(request, 'Something went wrong')
-                return redirect('staff_login')
-    else:
-        return render(request, 'accounts/staff_login.html')
+            login(request, user)
+            dashboard_url = 'dashboard:admin_dashboard' if user.user_type == 'admin' else 'dashboard:staff_dashboard'
+            messages.info(request, f'Staff Login as {request.user.username}')
+            return redirect(reverse(dashboard_url))
+        return redirect('staff_login')
+
+    return render(request, 'accounts/staff_login.html')
 
 
 
