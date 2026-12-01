@@ -5,6 +5,7 @@ from django.contrib.auth.decorators import login_required, user_passes_test
 from django.contrib import messages
 from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_POST
 from django.utils import timezone
 from django.db.models import Q
 from django.core.paginator import Paginator
@@ -13,7 +14,7 @@ from .models import (
     User, ExamOfficerProfile, Result, SemesterGPA,
     Course, CourseOffering, CourseRegistration, StudentProfile,
     AcademicSession, Level, Department, Faculty,
-    StaffProfile, CourseStaffAssignment,
+    StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code,
 )
 from .utils import resolve_login_username
 from .result_utils import handle_result_upload
@@ -563,3 +564,138 @@ def toggle_staff_lock(request, staff_id):
             messages.success(request, f"Result upload unlocked for {staff.user.get_full_name()}.")
 
     return redirect('accounts:exam_officer_manage_staff')
+
+
+def _result_code_filters(request, officer):
+    params = request.POST if request.method == 'POST' else request.GET
+    session_id = params.get('session') or ''
+    session = AcademicSession.objects.filter(id=session_id).first() if session_id.isdigit() else None
+    session = session or AcademicSession.objects.filter(is_active=True).first()
+    level_id = params.get('level') or ''
+    department_id = params.get('department') or ''
+    query = (params.get('q') or '').strip()
+
+    students = StudentProfile.objects.none()
+    if session:
+        if level_id.isdigit():
+            in_session = (Q(results__academic_session=session, results__level_id=level_id) |
+                          Q(current_session=session, current_level_id=level_id))
+        else:
+            in_session = Q(results__academic_session=session) | Q(current_session=session)
+        students = StudentProfile.objects.filter(in_session, programme_type__in=officer.assigned_programme_types)
+        if department_id.isdigit():
+            students = students.filter(department_id=department_id)
+        if query:
+            students = students.filter(
+                Q(user__first_name__icontains=query) | Q(user__last_name__icontains=query) |
+                Q(user__id_number__icontains=query)
+            )
+        students = students.distinct().select_related('user', 'department', 'current_level').order_by('user__id_number')
+
+    filters = {'session': session.id if session else '', 'level': level_id, 'department': department_id, 'q': query}
+    return session, students, filters
+
+
+def _result_codes_url(filters):
+    from urllib.parse import urlencode
+    return reverse('accounts:exam_officer_result_codes') + '?' + urlencode({k: v for k, v in filters.items() if v})
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def result_codes(request):
+    """List students in the officer's programmes for a session with their result access codes."""
+    from urllib.parse import urlencode
+    officer = request.user.examofficerprofile
+    assigned_types = officer.assigned_programme_types
+    session, students, filters = _result_code_filters(request, officer)
+
+    codes = {}
+    if session:
+        codes = {c.student_id: c for c in ResultAccessCode.objects.filter(academic_session=session, student__in=students)}
+    page_obj = Paginator(students, 50).get_page(request.GET.get('page'))
+    rows = [(student, codes.get(student.id)) for student in page_obj]
+
+    total = students.count()
+    context = {
+        'session': session,
+        'rows': rows,
+        'page_obj': page_obj,
+        'filters': filters,
+        'filter_qs': urlencode({k: v for k, v in filters.items() if v}),
+        'total_students': total,
+        'with_code': len(codes),
+        'without_code': total - len(codes),
+        'used_count': sum(1 for c in codes.values() if c.is_used),
+        'available_sessions': AcademicSession.objects.order_by('-start_year', '-id'),
+        'available_levels': Level.objects.filter(programme_type__in=assigned_types).order_by('order'),
+        'available_departments': Department.objects.filter(faculty__programme_type__in=assigned_types).order_by('name'),
+        'assigned_types': [t.upper() for t in assigned_types],
+    }
+    return render(request, 'accounts/exam_officer/result_codes.html', context)
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+@require_POST
+def generate_result_codes(request):
+    """Create codes for every filtered student who does not have one for the session yet."""
+    officer = request.user.examofficerprofile
+    session, students, filters = _result_code_filters(request, officer)
+    if not session:
+        messages.error(request, "Create an academic session first.")
+        return redirect(_result_codes_url(filters))
+
+    missing = list(students.exclude(result_codes__academic_session=session))
+    ResultAccessCode.objects.bulk_create(
+        [ResultAccessCode(student=s, academic_session=session, generated_by=request.user) for s in missing],
+        ignore_conflicts=True,
+    )
+    if missing:
+        messages.success(request, f"Generated {len(missing)} result code(s) for {session.name}.")
+    else:
+        messages.info(request, "Every student in this list already has a code for this session.")
+    return redirect(_result_codes_url(filters))
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+@require_POST
+def generate_student_result_code(request, student_id):
+    """Create, or replace an unused, code for one student."""
+    officer = request.user.examofficerprofile
+    student = get_object_or_404(StudentProfile, id=student_id, programme_type__in=officer.assigned_programme_types)
+    session, _, filters = _result_code_filters(request, officer)
+    if not session:
+        messages.error(request, "Create an academic session first.")
+        return redirect(_result_codes_url(filters))
+
+    name = student.user.get_full_name() or student.user.id_number
+    access = ResultAccessCode.objects.filter(student=student, academic_session=session).first()
+    if access and access.is_used:
+        messages.info(request, f"{name} has already used their {session.name} code; their results are unlocked.")
+    elif access:
+        access.code = generate_result_code()
+        access.generated_by = request.user
+        access.save(update_fields=['code', 'generated_by'])
+        messages.success(request, f"New code for {name}: {access.code}. The old code no longer works.")
+    else:
+        access = ResultAccessCode.objects.create(student=student, academic_session=session, generated_by=request.user)
+        messages.success(request, f"Code for {name}: {access.code}")
+    return redirect(_result_codes_url(filters))
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def print_result_codes(request):
+    """Printable slips of unused codes for the filtered students."""
+    officer = request.user.examofficerprofile
+    session, students, filters = _result_code_filters(request, officer)
+    codes = ResultAccessCode.objects.none()
+    if session:
+        codes = ResultAccessCode.objects.filter(
+            academic_session=session, student__in=students, used_at__isnull=True,
+        ).select_related('student__user', 'student__department', 'student__current_level').order_by('student__user__id_number')
+    return render(request, 'accounts/exam_officer/print_result_codes.html', {
+        'session': session, 'codes': codes, 'back_url': _result_codes_url(filters),
+    })

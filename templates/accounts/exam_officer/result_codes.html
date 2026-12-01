@@ -1,0 +1,162 @@
+{% extends 'layout/exam_officer_layout.html' %}
+{% load static %}
+
+{% block title %}Result Codes{% endblock %}
+
+{% block layout %}
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <!-- Header -->
+            <div class="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-800 rounded-2xl p-8 text-white shadow-xl">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Result Codes</h1>
+                        <p class="text-indigo-200 text-lg">Students need a code for each session to view their results &bull; {{ assigned_types|join:", " }}</p>
+                    </div>
+                    <a href="{% url 'accounts:exam_officer_dashboard' %}" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-arrow-left mr-2"></i>
+                        Back to Dashboard
+                    </a>
+                </div>
+            </div>
+
+            <!-- Filter Bar -->
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <form method="GET" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Session</label>
+                        <select name="session" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            {% for s in available_sessions %}
+                            <option value="{{ s.id }}" {% if session.id == s.id %}selected{% endif %}>{{ s.name }}{% if s.is_active %} (current){% endif %}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Department</label>
+                        <select name="department" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Departments</option>
+                            {% for dept in available_departments %}
+                            <option value="{{ dept.id }}" {% if filters.department == dept.id|stringformat:"d" %}selected{% endif %}>{{ dept.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Level</label>
+                        <select name="level" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Levels</option>
+                            {% for level in available_levels %}
+                            <option value="{{ level.id }}" {% if filters.level == level.id|stringformat:"d" %}selected{% endif %}>{{ level.display_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Search name or ID</label>
+                        <input type="text" name="q" value="{{ filters.q }}" placeholder="e.g. Amina or LCE/NCE/..." class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+                    </div>
+                    <button type="submit" class="inline-flex justify-center items-center px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition shadow-sm">
+                        <i class="ti ti-search mr-1.5"></i> Show
+                    </button>
+                </form>
+            </div>
+
+            {% if not session %}
+            <div class="bg-white rounded-2xl shadow-md p-10 text-center text-gray-600">No academic session exists yet.</div>
+            {% else %}
+
+            <!-- Stats + bulk actions -->
+            <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Students</div><div class="text-3xl font-bold text-gray-900">{{ total_students }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Codes generated</div><div class="text-3xl font-bold text-indigo-600">{{ with_code }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Without a code</div><div class="text-3xl font-bold text-amber-600">{{ without_code }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Used by students</div><div class="text-3xl font-bold text-green-600">{{ used_count }}</div></div>
+            </div>
+
+            <div class="flex flex-col sm:flex-row gap-3">
+                {% if without_code %}
+                <form method="POST" action="{% url 'accounts:exam_officer_generate_result_codes' %}"
+                      onsubmit="return confirm('Generate {{ session.name }} codes for {{ without_code }} student(s) in this list?');">
+                    {% csrf_token %}
+                    {% for k, v in filters.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+                    <button type="submit" class="inline-flex items-center px-5 py-2.5 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 shadow-sm">
+                        <i class="ti ti-key mr-1.5"></i> Generate codes for {{ without_code }} student{{ without_code|pluralize }}
+                    </button>
+                </form>
+                {% endif %}
+                {% if with_code %}
+                <a href="{% url 'accounts:exam_officer_print_result_codes' %}?{{ filter_qs }}" target="_blank"
+                   class="inline-flex items-center px-5 py-2.5 bg-white border border-gray-300 text-gray-800 text-sm font-semibold rounded-lg hover:bg-gray-50 shadow-sm">
+                    <i class="ti ti-printer mr-1.5"></i> Print code slips
+                </a>
+                {% endif %}
+            </div>
+
+            <!-- Students -->
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-gray-50 text-gray-600 uppercase text-xs">
+                            <tr>
+                                <th class="px-4 py-3 text-left">Student</th>
+                                <th class="px-4 py-3 text-left">Department / Level</th>
+                                <th class="px-4 py-3 text-left">Code ({{ session.name }})</th>
+                                <th class="px-4 py-3 text-left">Status</th>
+                                <th class="px-4 py-3 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100">
+                            {% for student, access in rows %}
+                            <tr class="hover:bg-gray-50">
+                                <td class="px-4 py-3">
+                                    <div class="font-semibold text-gray-900">{{ student.user.get_full_name|default:"-" }}</div>
+                                    <div class="text-xs text-gray-500">{{ student.user.id_number }}</div>
+                                </td>
+                                <td class="px-4 py-3 text-gray-700">{{ student.department.name }}<div class="text-xs text-gray-500">{{ student.current_level.display_name }}</div></td>
+                                <td class="px-4 py-3 font-mono font-semibold tracking-wider text-gray-900">{% if access %}{{ access.code }}{% else %}<span class="text-gray-400">&mdash;</span>{% endif %}</td>
+                                <td class="px-4 py-3">
+                                    {% if not access %}
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">No code</span>
+                                    {% elif access.is_used %}
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-700">Used {{ access.used_at|date:"d M Y" }}</span>
+                                    {% else %}
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-700">Not used yet</span>
+                                    {% endif %}
+                                </td>
+                                <td class="px-4 py-3 text-right">
+                                    {% if not access or not access.is_used %}
+                                    <form method="POST" action="{% url 'accounts:exam_officer_generate_student_result_code' student.id %}"
+                                          {% if access %}onsubmit="return confirm('Replace this code? The old code will stop working.');"{% endif %}>
+                                        {% csrf_token %}
+                                        {% for k, v in filters.items %}<input type="hidden" name="{{ k }}" value="{{ v }}">{% endfor %}
+                                        <button type="submit" class="px-3 py-1.5 text-xs font-medium rounded-lg {% if access %}bg-gray-100 text-gray-700 hover:bg-gray-200{% else %}bg-indigo-600 text-white hover:bg-indigo-700{% endif %}">
+                                            {% if access %}Regenerate{% else %}Generate{% endif %}
+                                        </button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="5" class="px-4 py-10 text-center text-gray-500">No students found for {{ session.name }} with these filters.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {% if page_obj.paginator.num_pages > 1 %}
+            <div class="flex items-center justify-between">
+                <p class="text-sm text-gray-600">Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ page_obj.paginator.count }} students</p>
+                <div class="flex items-center gap-2">
+                    {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Previous</a>{% endif %}
+                    <span class="px-3 py-1.5 text-sm font-semibold text-white bg-indigo-600 rounded-lg">{{ page_obj.number }}</span>
+                    {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Next</a>{% endif %}
+                </div>
+            </div>
+            {% endif %}
+            {% endif %}
+
+        </div>
+    </main>
+</div>
+{% endblock %}

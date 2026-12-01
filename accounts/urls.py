@@ -17,6 +17,7 @@ urlpatterns = [
     path('registered-courses/', course_views.view_registered_courses, name='view_registered_courses'),
     path('student/courses/', views.student_courses, name='student_courses'),  # Ensure this line is present
     path('student/results/', views.student_results, name='student_results'),
+    path('student/results/unlock/', views.unlock_student_results, name='unlock_student_results'),
     path('department-students/', views.department_students, name='department_students'),
     path('create-student/', views.create_student, name='create_student'),
     path('student/<int:student_id>/', views.student_detail, name='student_detail'),
@@ -46,6 +47,10 @@ urlpatterns = [
     path('exam-officer/staff/<int:staff_id>/assign/', exam_officer_views.assign_staff_course, name='exam_officer_assign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/unassign/<int:assignment_id>/', exam_officer_views.unassign_staff_course, name='exam_officer_unassign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/toggle-lock/', exam_officer_views.toggle_staff_lock, name='exam_officer_toggle_staff_lock'),
+    path('exam-officer/result-codes/', exam_officer_views.result_codes, name='exam_officer_result_codes'),
+    path('exam-officer/result-codes/generate/', exam_officer_views.generate_result_codes, name='exam_officer_generate_result_codes'),
+    path('exam-officer/result-codes/student/<int:student_id>/', exam_officer_views.generate_student_result_code, name='exam_officer_generate_student_result_code'),
+    path('exam-officer/result-codes/print/', exam_officer_views.print_result_codes, name='exam_officer_print_result_codes'),
 
     # Staff Result Upload URLs (courses assigned by an exam officer)
     path('result-courses/', course_views.staff_result_courses, name='staff_result_courses'),

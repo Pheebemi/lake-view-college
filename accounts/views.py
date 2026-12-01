@@ -1,7 +1,8 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.db.models import Q
-from .models import User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department, PaymentTransaction, AcademicSession, Level, Result, SemesterGPA
+from .models import (User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department,
+    PaymentTransaction, AcademicSession, Level, Result, SemesterGPA, ResultAccessCode, normalize_result_code)
 from django.contrib.auth import login, authenticate, logout, update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -869,7 +870,12 @@ def student_results(request):
         group['credits'] += result.course.credits
         group['quality_points'] += float(result.grade_point) * result.course.credits
 
+    unlocked_session_ids = set(
+        ResultAccessCode.objects.filter(student=student, used_at__isnull=False).values_list('academic_session_id', flat=True)
+    )
+
     semesters = []
+    locked_sessions = []
     cumulative_credits = 0
     cumulative_points = 0.0
     for key in sorted(groups):
@@ -879,19 +885,56 @@ def student_results(request):
         cumulative_points += group['quality_points']
         group['gpa'] = round(group['quality_points'] / group['credits'], 2) if group['credits'] else 0.0
         group['cgpa'] = round(cumulative_points / cumulative_credits, 2) if cumulative_credits else 0.0
-        semesters.append(group)
+        if group['session'].id in unlocked_session_ids:
+            semesters.append(group)
+        elif group['session'] not in locked_sessions:
+            locked_sessions.append(group['session'])
 
+    # CGPA and class are built from every session, so they stay hidden until all are unlocked.
+    all_unlocked = not locked_sessions
     overall_cgpa = round(cumulative_points / cumulative_credits, 2) if cumulative_credits else 0.0
-    classification = SemesterGPA(student=student, cgpa=overall_cgpa).get_classification() if semesters else None
+    classification = SemesterGPA(student=student, cgpa=overall_cgpa).get_classification() if groups and all_unlocked else None
 
     context = {
         'student': student,
+        'has_results': bool(groups),
         'semesters': semesters,
-        'overall_cgpa': overall_cgpa,
-        'total_credits': cumulative_credits,
-        'total_courses': len(results),
+        'locked_sessions': locked_sessions,
+        'all_unlocked': all_unlocked,
+        'overall_cgpa': overall_cgpa if all_unlocked else None,
+        'total_credits': cumulative_credits if all_unlocked else None,
+        'total_courses': len(results) if all_unlocked else None,
         'classification': classification,
         'scale': '4.00' if student.programme_type == 'nd' else '5.00',
         'printed_on': timezone.now(),
     }
     return render(request, 'accounts/student_results.html', context)
+
+
+@login_required
+@ratelimit(key='user', rate='10/h', method='POST', block=False)
+@require_http_methods(['POST'])
+def unlock_student_results(request):
+    if request.user.user_type != 'student':
+        return redirect('dashboard:staff_dashboard')
+    if getattr(request, 'limited', False):
+        messages.error(request, "Too many attempts. Please try again in an hour.")
+        return redirect('accounts:student_results')
+
+    try:
+        student = request.user.studentprofile
+    except StudentProfile.DoesNotExist:
+        return redirect('dashboard:student_dashboard')
+
+    access = ResultAccessCode.objects.filter(
+        student=student, code=normalize_result_code(request.POST.get('code'))
+    ).select_related('academic_session').first()
+    if access is None:
+        messages.error(request, "That result code is not valid. Check the code from your exam officer.")
+    elif access.is_used:
+        messages.info(request, f"Your {access.academic_session.name} results are already unlocked.")
+    else:
+        access.used_at = timezone.now()
+        access.save(update_fields=['used_at'])
+        messages.success(request, f"{access.academic_session.name} results unlocked.")
+    return redirect('accounts:student_results')

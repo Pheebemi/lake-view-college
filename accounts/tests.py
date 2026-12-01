@@ -6,9 +6,11 @@ from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 
+from django.utils import timezone
+
 from .models import (
-    AcademicSession, Course, Department, Faculty, Level, Result,
-    SemesterGPA, StudentProfile, User,
+    AcademicSession, Course, Department, ExamOfficerProfile, Faculty, Level, Result,
+    ResultAccessCode, SemesterGPA, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
 
@@ -57,6 +59,11 @@ class StudentResultsTests(TestCase):
             test_score=Decimal(test), exam_score=Decimal(exam),
         )
 
+    def unlock(self, student, *sessions):
+        for session in sessions:
+            ResultAccessCode.objects.update_or_create(
+                student=student, academic_session=session, defaults={'used_at': timezone.now()})
+
     def seed_three_semesters(self):
         for code, u, t, e in [('BED111', 2, 18, 55), ('GSE111', 2, 20, 48), ('EDU111', 2, 12, 30)]:
             self.add_result(self.student, code, u, t, e, self.s1, 'first', self.nce1)
@@ -98,6 +105,7 @@ class StudentResultsTests(TestCase):
 
     def test_gpa_cgpa_and_ordering(self):
         self.seed_three_semesters()
+        self.unlock(self.student, self.s1, self.s2)
         self.client.force_login(self.student.user)
         response = self.client.get(RESULTS_URL)
         self.assertEqual(response.status_code, 200)
@@ -116,6 +124,7 @@ class StudentResultsTests(TestCase):
         self.seed_three_semesters()
         for course in Course.objects.all():
             recalculate_gpas(course, course.academic_session)
+        self.unlock(self.student, self.s1, self.s2)
         officer_gpas = {
             (g.academic_session_id, g.semester): float(g.gpa)
             for g in SemesterGPA.objects.filter(student=self.student)
@@ -133,6 +142,7 @@ class StudentResultsTests(TestCase):
         nd = self.make_student('LCE/ND/BED/24/0003', 'Ibrahim', 'Yusuf', 'nd', self.nd1)
         self.add_result(nd, 'NDB101', 3, 30, 42, self.s2, 'first', self.nd1)  # 72 -> AB 3.5
         self.add_result(nd, 'NDB102', 2, 35, 45, self.s2, 'first', self.nd1)  # 80 -> A 4.0
+        self.unlock(nd, self.s2)
         self.client.force_login(nd.user)
         response = self.client.get(RESULTS_URL)
         ctx = response.context
@@ -144,6 +154,7 @@ class StudentResultsTests(TestCase):
 
     def test_zero_unit_course_does_not_divide_by_zero(self):
         self.add_result(self.student, 'SIWES0', 0, 20, 50, self.s2, 'first', self.nce2)
+        self.unlock(self.student, self.s2)
         self.client.force_login(self.student.user)
         response = self.client.get(RESULTS_URL)
         self.assertEqual(response.status_code, 200)
@@ -154,6 +165,7 @@ class StudentResultsTests(TestCase):
         summer = make_session('2024/2025 Summer', 2024, session_type='summer')
         self.add_result(self.student, 'AAA101', 2, 20, 50, self.s1, 'first', self.nce1)
         self.add_result(self.student, 'BBB101', 2, 20, 50, summer, 'first', self.nce1)
+        self.unlock(self.student, self.s1, summer)
         self.client.force_login(self.student.user)
         response = self.client.get(RESULTS_URL)
         self.assertEqual(response.status_code, 200)
@@ -174,11 +186,13 @@ class StudentResultsTests(TestCase):
     @override_settings(DEBUG=False)
     def test_renders_with_debug_off(self):
         self.seed_three_semesters()
+        self.unlock(self.student, self.s1)
         self.client.force_login(self.student.user)
         self.assertEqual(self.client.get(RESULTS_URL).status_code, 200)
 
     def test_query_count_does_not_grow_with_results(self):
         self.client.force_login(self.student.user)
+        self.unlock(self.student, self.s1, self.s2)
         self.add_result(self.student, 'ONE101', 2, 20, 50, self.s1, 'first', self.nce1)
         with CaptureQueriesContext(connection) as few:
             self.client.get(RESULTS_URL)
@@ -478,3 +492,252 @@ class LoginErrorMessageTests(TestCase):
         response = self.browser_post('staff_login', 'staffjoe', 'StaffPass1!')
         self.assertRedirects(response, reverse('dashboard:staff_dashboard'), fetch_redirect_response=False)
         self.assertEqual(self.client.session['_auth_user_id'], str(self.staff.pk))
+
+
+class ResultCodeTests(TestCase):
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+    unlock_url = reverse('accounts:unlock_student_results')
+    codes_url = reverse('accounts:exam_officer_result_codes')
+    bulk_url = reverse('accounts:exam_officer_generate_result_codes')
+    print_url = reverse('accounts:exam_officer_print_result_codes')
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.dept2 = Department.objects.create(faculty=cls.faculty, name='Social Studies', short_name='SOS')
+        officer_user = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer_user, defaults=dict(staff_id='EXO-1', can_manage_nce=True))
+        cls.officer = officer_user
+        cls.nd_student = cls.make_student('LCE/ND/BED/25/0009', 'Nd', 'Student', 'nd', cls.nd1)
+        cls.other_nce = cls.make_student('LCE/NCE/SOS/25/0010', 'Grace', 'Eze', 'nce', cls.nce1)
+        StudentProfile.objects.filter(pk=cls.other_nce.pk).update(department=cls.dept2)
+
+    def post_code(self, code):
+        return self.client.post(self.unlock_url, {'code': code})
+
+    def code_for(self, student, session, used=False):
+        return ResultAccessCode.objects.create(student=student, academic_session=session,
+                                               used_at=timezone.now() if used else None)
+
+    # --- code format ---
+
+    def test_code_format_and_uniqueness(self):
+        import re
+        from .models import generate_result_code, normalize_result_code
+        codes = {generate_result_code() for _ in range(3000)}
+        self.assertEqual(len(codes), 3000)
+        for c in list(codes)[:200]:
+            self.assertRegex(c, r'^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$')
+        self.assertEqual(normalize_result_code(' abcd efgh-jkmn '), 'ABCD-EFGH-JKMN')
+        self.assertEqual(normalize_result_code('ABCDEFGHJKMN'), 'ABCD-EFGH-JKMN')
+        self.assertEqual(normalize_result_code(None), '')
+
+    # --- student side ---
+
+    def test_results_locked_without_code(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.student.user)
+        response = self.client.get(RESULTS_URL)
+        self.assertContains(response, 'Results locked')
+        self.assertContains(response, '<strong>2024/2025</strong>, <strong>2025/2026</strong>', html=False)
+        for code in ['BED111', 'BED211', 'out of 5.00', 'CGPA:', 'window.print()']:
+            self.assertNotContains(response, code)
+        self.assertIsNone(response.context['overall_cgpa'])
+
+    def test_code_unlocks_only_its_session_and_hides_cgpa_until_all_unlocked(self):
+        self.seed_three_semesters()
+        access = self.code_for(self.student, self.s1)
+        self.client.force_login(self.student.user)
+        messy = ' ' + access.code.replace('-', ' ').lower() + ' '
+        response = self.post_code(messy)
+        self.assertRedirects(response, RESULTS_URL, fetch_redirect_response=False)
+        access.refresh_from_db()
+        self.assertTrue(access.is_used)
+        page = self.client.get(RESULTS_URL)
+        self.assertContains(page, '2024/2025 results unlocked.')
+        self.assertContains(page, 'BED111')
+        self.assertNotContains(page, 'BED211')
+        self.assertContains(page, '<strong>2025/2026</strong>', html=False)
+        self.assertNotContains(page, 'out of 5.00')
+        self.assertNotContains(page, 'CGPA:')
+        self.assertContains(page, 'window.print()')
+
+        self.post_code(self.code_for(self.student, self.s2).code)
+        page = self.client.get(RESULTS_URL)
+        self.assertNotContains(page, 'Results locked')
+        self.assertEqual(page.context['overall_cgpa'], 3.44)
+        self.assertContains(page, 'BED211')
+
+    def test_wrong_code_rejected(self):
+        self.seed_three_semesters()
+        self.code_for(self.student, self.s1)
+        self.client.force_login(self.student.user)
+        self.post_code('AAAA-BBBB-CCCC')
+        page = self.client.get(RESULTS_URL)
+        self.assertContains(page, 'That result code is not valid')
+        self.assertNotContains(page, 'BED111')
+        self.assertFalse(ResultAccessCode.objects.filter(used_at__isnull=False).exists())
+
+    def test_another_students_code_does_not_work(self):
+        self.seed_three_semesters()
+        theirs = self.code_for(self.other_nce, self.s1)
+        self.client.force_login(self.student.user)
+        self.post_code(theirs.code)
+        page = self.client.get(RESULTS_URL)
+        self.assertContains(page, 'That result code is not valid')
+        theirs.refresh_from_db()
+        self.assertFalse(theirs.is_used)
+
+    def test_reusing_used_code(self):
+        self.seed_three_semesters()
+        access = self.code_for(self.student, self.s1, used=True)
+        first_used = access.used_at
+        self.client.force_login(self.student.user)
+        self.post_code(access.code)
+        self.assertContains(self.client.get(RESULTS_URL), 'already unlocked')
+        access.refresh_from_db()
+        self.assertEqual(access.used_at, first_used)
+
+    def test_guessing_is_rate_limited(self):
+        from unittest import mock
+        from django.core.cache import cache
+        cache.clear()
+        self.seed_three_semesters()
+        access = self.code_for(self.student, self.s1)
+        self.client.force_login(self.student.user)
+        with mock.patch('django_ratelimit.core.time.time', return_value=1_800_000_010):
+            for _ in range(10):
+                self.post_code('AAAA-BBBB-CCCC')
+            self.post_code(access.code)
+        access.refresh_from_db()
+        self.assertFalse(access.is_used)
+        self.assertContains(self.client.get(RESULTS_URL), 'Too many attempts')
+
+    def test_unlock_requires_post_and_student(self):
+        self.client.force_login(self.student.user)
+        self.assertEqual(self.client.get(self.unlock_url).status_code, 405)
+        access = self.code_for(self.student, self.s1)
+        self.client.force_login(self.officer)
+        self.client.post(self.unlock_url, {'code': access.code})
+        access.refresh_from_db()
+        self.assertFalse(access.is_used)
+
+    # --- exam officer side ---
+
+    def test_officer_sees_only_assigned_programme_students(self):
+        self.client.force_login(self.officer)
+        response = self.client.get(self.codes_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'LCE/NCE/BED/24/0001')
+        self.assertContains(response, 'LCE/NCE/SOS/25/0010')
+        self.assertNotContains(response, 'LCE/ND/BED/25/0009')
+        self.assertEqual(response.context['session'], self.s2)
+
+    def test_past_session_lists_students_with_results_there(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.officer)
+        response = self.client.get(self.codes_url, {'session': self.s1.id})
+        self.assertContains(response, 'LCE/NCE/BED/24/0001')
+        self.assertNotContains(response, 'LCE/NCE/SOS/25/0010')
+
+    def test_level_and_department_filters(self):
+        self.client.force_login(self.officer)
+        by_level = self.client.get(self.codes_url, {'level': self.nce1.id})
+        self.assertContains(by_level, 'LCE/NCE/SOS/25/0010')
+        self.assertNotContains(by_level, 'LCE/NCE/BED/24/0001')
+        by_dept = self.client.get(self.codes_url, {'department': self.dept.id})
+        self.assertContains(by_dept, 'LCE/NCE/BED/24/0001')
+        self.assertNotContains(by_dept, 'LCE/NCE/SOS/25/0010')
+
+    def test_bulk_generate_is_filtered_and_idempotent(self):
+        self.client.force_login(self.officer)
+        response = self.client.post(self.bulk_url, {'session': self.s2.id, 'department': self.dept.id})
+        self.assertEqual(response.status_code, 302)
+        self.assertIn(f'department={self.dept.id}', response.url)
+        self.assertEqual(set(ResultAccessCode.objects.values_list('student_id', flat=True)), {self.student.id})
+        self.client.post(self.bulk_url, {'session': self.s2.id})
+        self.assertEqual(set(ResultAccessCode.objects.values_list('student_id', flat=True)), {self.student.id, self.other_nce.id})
+        before = dict(ResultAccessCode.objects.values_list('student_id', 'code'))
+        self.client.post(self.bulk_url, {'session': self.s2.id})
+        self.assertEqual(dict(ResultAccessCode.objects.values_list('student_id', 'code')), before)
+        self.assertFalse(ResultAccessCode.objects.filter(student=self.nd_student).exists())
+        self.assertTrue(all(c.generated_by == self.officer for c in ResultAccessCode.objects.all()))
+
+    def test_single_generate_and_regenerate(self):
+        url = reverse('accounts:exam_officer_generate_student_result_code', args=[self.student.id])
+        self.client.force_login(self.officer)
+        self.client.post(url, {'session': self.s2.id})
+        old = ResultAccessCode.objects.get(student=self.student, academic_session=self.s2).code
+        self.client.post(url, {'session': self.s2.id})
+        new = ResultAccessCode.objects.get(student=self.student, academic_session=self.s2).code
+        self.assertNotEqual(old, new)
+        self.assertEqual(ResultAccessCode.objects.filter(student=self.student).count(), 1)
+        self.client.force_login(self.student.user)
+        self.post_code(old)
+        self.assertFalse(ResultAccessCode.objects.get(code=new).is_used)
+        self.post_code(new)
+        self.assertTrue(ResultAccessCode.objects.get(code=new).is_used)
+
+    def test_used_code_is_not_replaced(self):
+        access = self.code_for(self.student, self.s2, used=True)
+        original_code = access.code
+        self.client.force_login(self.officer)
+        response = self.client.post(reverse('accounts:exam_officer_generate_student_result_code', args=[self.student.id]),
+                                    {'session': self.s2.id}, follow=True)
+        self.assertContains(response, 'already used their 2025/2026 code')
+        access.refresh_from_db()
+        self.assertTrue(access.is_used)
+        self.assertEqual(access.code, original_code)
+
+    def test_officer_cannot_generate_for_other_programme(self):
+        self.client.force_login(self.officer)
+        url = reverse('accounts:exam_officer_generate_student_result_code', args=[self.nd_student.id])
+        self.assertEqual(self.client.post(url, {'session': self.s2.id}).status_code, 404)
+        self.assertFalse(ResultAccessCode.objects.filter(student=self.nd_student).exists())
+
+    def test_generate_endpoints_reject_get(self):
+        self.client.force_login(self.officer)
+        self.assertEqual(self.client.get(self.bulk_url).status_code, 405)
+        url = reverse('accounts:exam_officer_generate_student_result_code', args=[self.student.id])
+        self.assertEqual(self.client.get(url).status_code, 405)
+
+    def test_non_officers_blocked(self):
+        for user in [self.student.user, User.objects.create_user(username='st', password='x', user_type='staff', is_verified=True)]:
+            self.client.force_login(user)
+            for url in [self.codes_url, self.print_url]:
+                self.assertEqual(self.client.get(url).status_code, 302)
+            self.client.post(self.bulk_url, {'session': self.s2.id})
+        self.assertFalse(ResultAccessCode.objects.exists())
+
+    def test_print_slips_show_unused_codes_only(self):
+        unused = self.code_for(self.student, self.s2)
+        used = self.code_for(self.other_nce, self.s2, used=True)
+        nd = self.code_for(self.nd_student, self.s2)
+        self.client.force_login(self.officer)
+        response = self.client.get(self.print_url, {'session': self.s2.id})
+        self.assertContains(response, unused.code)
+        self.assertNotContains(response, used.code)
+        self.assertNotContains(response, nd.code)
+        self.assertContains(response, 'Print 1 slip')
+
+    def test_end_to_end_officer_generates_student_unlocks(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.officer)
+        self.client.post(self.bulk_url, {'session': self.s1.id})
+        code = ResultAccessCode.objects.get(student=self.student, academic_session=self.s1).code
+        self.client.force_login(self.student.user)
+        self.post_code(code)
+        self.assertContains(self.client.get(RESULTS_URL), 'BED111')
+        self.client.force_login(self.officer)
+        page = self.client.get(self.codes_url, {'session': self.s1.id})
+        self.assertContains(page, 'Used ')
+
+    @override_settings(DEBUG=False)
+    def test_officer_pages_render_with_debug_off(self):
+        self.code_for(self.student, self.s2)
+        self.client.force_login(self.officer)
+        self.assertEqual(self.client.get(self.codes_url).status_code, 200)
+        self.assertEqual(self.client.get(self.print_url).status_code, 200)
+        self.assertEqual(self.client.get(reverse('accounts:exam_officer_dashboard')).status_code, 200)

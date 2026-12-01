@@ -10,7 +10,7 @@ from django.urls import path, reverse
 from .models import (User, StaffProfile, StudentProfile, AcademicRecord, PaymentTransaction,
     Faculty, Department, Course, CourseOffering, CourseRegistration, Enrollment,
     Verification, AcademicSession, Level, FeeStructure,
-    ExamOfficerProfile, Result, SemesterGPA)
+    ExamOfficerProfile, Result, SemesterGPA, ResultAccessCode)
 
 # Each password hash takes a fraction of a second; hashing a few hundred in one
 # request would exceed the host's request timeout, so ID-number resets run in batches.
@@ -335,3 +335,12 @@ class SemesterGPAAdmin(admin.ModelAdmin):
     list_filter = ('academic_session', 'semester', 'level')
     search_fields = ('student__user__username', 'student__user__id_number')
     ordering = ('-academic_session__start_year', 'student__user__username')
+
+
+@admin.register(ResultAccessCode)
+class ResultAccessCodeAdmin(admin.ModelAdmin):
+    list_display = ('student', 'academic_session', 'code', 'used_at', 'generated_by', 'created_at')
+    list_filter = ('academic_session', 'student__programme_type')
+    search_fields = ('code', 'student__user__id_number', 'student__user__first_name', 'student__user__last_name')
+    raw_id_fields = ('student', 'generated_by')
+    readonly_fields = ('created_at',)

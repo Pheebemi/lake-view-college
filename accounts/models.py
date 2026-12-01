@@ -685,3 +685,41 @@ class SemesterGPA(models.Model):
             if cgpa >= 1.50: return "Third Class"
             if cgpa >= 1.00: return "Pass"
             return "Fail"
+
+
+# No 0/O, 1/I/L so codes can be read off paper and typed without mistakes.
+RESULT_CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'
+
+
+def generate_result_code():
+    import secrets
+    raw = ''.join(secrets.choice(RESULT_CODE_ALPHABET) for _ in range(12))
+    return f'{raw[:4]}-{raw[4:8]}-{raw[8:]}'
+
+
+def normalize_result_code(value):
+    raw = ''.join(ch for ch in (value or '').upper() if ch.isalnum())
+    return f'{raw[:4]}-{raw[4:8]}-{raw[8:]}' if len(raw) == 12 else raw
+
+
+class ResultAccessCode(models.Model):
+    """A code an exam officer hands a student to unlock one session's results."""
+    student = models.ForeignKey(StudentProfile, on_delete=models.CASCADE, related_name='result_codes')
+    academic_session = models.ForeignKey(AcademicSession, on_delete=models.CASCADE, related_name='result_codes')
+    code = models.CharField(max_length=14, unique=True, default=generate_result_code)
+    generated_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='generated_result_codes')
+    created_at = models.DateTimeField(auto_now_add=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        unique_together = ('student', 'academic_session')
+        ordering = ['-created_at']
+        verbose_name = 'Result Access Code'
+        verbose_name_plural = 'Result Access Codes'
+
+    def __str__(self):
+        return f"{self.student.user.id_number} - {self.academic_session.name}"
+
+    @property
+    def is_used(self):
+        return self.used_at is not None
