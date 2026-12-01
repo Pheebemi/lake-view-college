@@ -1,7 +1,7 @@
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.db.models import Q
-from .models import User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department, PaymentTransaction, AcademicSession, Level
+from .models import User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department, PaymentTransaction, AcademicSession, Level, Result, SemesterGPA
 from django.contrib.auth import login, authenticate, logout, update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -893,3 +893,59 @@ def create_student(request):
         'current_year': str(current_year),
     }
     return render(request, 'accounts/create_student.html', context)
+
+@login_required
+def student_results(request):
+    if request.user.user_type != 'student':
+        messages.error(request, "Access denied. Only students can view results.")
+        return redirect('dashboard:staff_dashboard')
+
+    try:
+        student = request.user.studentprofile
+    except StudentProfile.DoesNotExist:
+        messages.error(request, "Student profile not found. Please contact the administrator.")
+        return redirect('dashboard:student_dashboard')
+
+    results = Result.objects.filter(student=student).select_related('course', 'academic_session', 'level')
+
+    groups = {}
+    for result in results:
+        key = (result.academic_session.start_year, result.academic_session_id, 0 if result.semester == 'first' else 1)
+        group = groups.setdefault(key, {
+            'session': result.academic_session,
+            'semester': result.get_semester_display(),
+            'level': result.level,
+            'results': [],
+            'credits': 0,
+            'quality_points': 0.0,
+        })
+        group['results'].append(result)
+        group['credits'] += result.course.credits
+        group['quality_points'] += float(result.grade_point) * result.course.credits
+
+    semesters = []
+    cumulative_credits = 0
+    cumulative_points = 0.0
+    for key in sorted(groups):
+        group = groups[key]
+        group['results'].sort(key=lambda r: r.course.code)
+        cumulative_credits += group['credits']
+        cumulative_points += group['quality_points']
+        group['gpa'] = round(group['quality_points'] / group['credits'], 2) if group['credits'] else 0.0
+        group['cgpa'] = round(cumulative_points / cumulative_credits, 2) if cumulative_credits else 0.0
+        semesters.append(group)
+
+    overall_cgpa = round(cumulative_points / cumulative_credits, 2) if cumulative_credits else 0.0
+    classification = SemesterGPA(student=student, cgpa=overall_cgpa).get_classification() if semesters else None
+
+    context = {
+        'student': student,
+        'semesters': semesters,
+        'overall_cgpa': overall_cgpa,
+        'total_credits': cumulative_credits,
+        'total_courses': len(results),
+        'classification': classification,
+        'scale': '4.00' if student.programme_type == 'nd' else '5.00',
+        'printed_on': timezone.now(),
+    }
+    return render(request, 'accounts/student_results.html', context)

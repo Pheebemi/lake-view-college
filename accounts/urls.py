@@ -16,6 +16,7 @@ urlpatterns = [
     path('register-courses/', course_views.register_courses, name='register_courses'),
     path('registered-courses/', course_views.view_registered_courses, name='view_registered_courses'),
     path('student/courses/', views.student_courses, name='student_courses'),  # Ensure this line is present
+    path('student/results/', views.student_results, name='student_results'),
     path('department-students/', views.department_students, name='department_students'),
     path('create-student/', views.create_student, name='create_student'),
     path('student/<int:student_id>/', views.student_detail, name='student_detail'),
