@@ -204,3 +204,195 @@ class StudentResultsTests(TestCase):
             with self.subTest(page=name):
                 response = self.client.get(reverse(name))
                 self.assertLess(response.status_code, 500)
+
+
+FAST_HASHERS = ['django.contrib.auth.hashers.MD5PasswordHasher']
+
+
+@override_settings(PASSWORD_HASHERS=FAST_HASHERS)
+class StudentPasswordResetAdminTests(TestCase):
+    changelist = reverse('admin:accounts_user_changelist')
+    progress = reverse('admin:accounts_user_reset_passwords_progress')
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.admin = User.objects.create_superuser(username='boss', password='AdminPass123!', email='b@x.com')
+        cls.students = [
+            User.objects.create_user(username=f'stu{i}', password='OldPass123!', user_type='student',
+                                     id_number=f'LCE/NCE/BED/24/{i:04d}', is_verified=True)
+            for i in range(95)
+        ]
+        cls.no_id = User.objects.create_user(username='noid', password='OldPass123!', user_type='student', is_verified=True)
+        User.objects.filter(pk=cls.no_id.pk).update(id_number=None)
+        cls.staff = User.objects.create_user(username='staffer', password='StaffPass123!', user_type='staff', is_verified=True)
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+
+    def post_action(self, ids, **extra):
+        data = {'action': 'reset_student_passwords', 'index': 0, '_selected_action': ids, **extra}
+        return self.client.post(self.changelist, data)
+
+    def hidden_fields(self, response):
+        import re
+        return re.findall(r'<input type="hidden" name="([^"]+)" value="([^"]*)"', response.content.decode())
+
+    def confirm_from_page(self, response, url=None, **choice):
+        data = {}
+        for name, value in self.hidden_fields(response):
+            data.setdefault(name, []).append(value)
+        data.update(choice)
+        return self.client.post(url or self.changelist, data)
+
+    def run_progress(self, response):
+        hops = 0
+        while response.status_code == 200 and b'Resetting passwords' in response.content or response.status_code == 302 and response.url == self.progress:
+            response = self.client.get(self.progress)
+            hops += 1
+            self.assertLess(hops, 100)
+        return response, hops
+
+    def test_confirmation_page_counts(self):
+        response = self.post_action([self.students[0].pk, self.staff.pk, self.no_id.pk])
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, '<strong>2 students</strong>', html=False)
+        self.assertContains(response, '1 selected account is not a student')
+        self.assertContains(response, '1 selected student has no ID number')
+        self.assertEqual(User.objects.get(pk=self.students[0].pk).check_password('OldPass123!'), True)
+
+    def test_universal_password(self):
+        page = self.post_action([s.pk for s in self.students[:3]] + [self.staff.pk])
+        response = self.confirm_from_page(page, mode='universal', universal_password='lakeview2026')
+        self.assertRedirects(response, self.changelist, fetch_redirect_response=False)
+        for s in self.students[:3]:
+            self.assertTrue(User.objects.get(pk=s.pk).check_password('lakeview2026'))
+        self.assertTrue(User.objects.get(pk=self.students[3].pk).check_password('OldPass123!'))
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password('StaffPass123!'))
+        from django.contrib.admin.models import LogEntry
+        self.assertEqual(LogEntry.objects.filter(object_id=str(self.students[0].pk)).count(), 1)
+        self.assertFalse(LogEntry.objects.filter(change_message__contains='lakeview2026').exists())
+
+    def test_weak_universal_password_rejected(self):
+        page = self.post_action([self.students[0].pk])
+        response = self.confirm_from_page(page, mode='universal', universal_password='123')
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'errorlist')
+        self.assertTrue(User.objects.get(pk=self.students[0].pk).check_password('OldPass123!'))
+
+    def test_universal_mode_requires_password(self):
+        page = self.post_action([self.students[0].pk])
+        response = self.confirm_from_page(page, mode='universal', universal_password='')
+        self.assertContains(response, 'Enter the password')
+        self.assertTrue(User.objects.get(pk=self.students[0].pk).check_password('OldPass123!'))
+
+    def test_id_number_mode_in_batches(self):
+        ids = [s.pk for s in self.students] + [self.no_id.pk, self.staff.pk]
+        page = self.post_action(ids)
+        response = self.confirm_from_page(page, mode='id_number')
+        self.assertRedirects(response, self.progress, fetch_redirect_response=False)
+        response, hops = self.run_progress(response)
+        self.assertEqual(hops, 3)  # 95 students / 40 per batch
+        self.assertRedirects(response, self.changelist, fetch_redirect_response=False)
+        for s in self.students:
+            self.assertTrue(User.objects.get(pk=s.pk).check_password(s.id_number), s.username)
+        self.assertTrue(User.objects.get(pk=self.no_id.pk).check_password('OldPass123!'))
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password('StaffPass123!'))
+        messages_text = [str(m) for m in self.client.get(self.changelist).context['messages']]
+        self.assertIn("Reset 95 student password(s) to each student's ID number.", messages_text)
+        self.assertIn('Skipped 1 student(s) with no ID number.', messages_text)
+        self.assertIn('Skipped 1 selected account(s) that are not students.', messages_text)
+
+    def test_select_all_across_pages(self):
+        page = self.client.post(self.changelist + '?user_type__exact=student', {
+            'action': 'reset_student_passwords', 'index': 0, 'select_across': '1',
+            '_selected_action': [self.students[0].pk],
+        })
+        self.assertContains(page, '<strong>96 students</strong>', html=False)
+        response = self.confirm_from_page(page, url=self.changelist + '?user_type__exact=student',
+                                          mode='universal', universal_password='lakeview2026')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(User.objects.filter(user_type='student').count(), 96)
+        for u in User.objects.filter(user_type='student'):
+            self.assertTrue(u.check_password('lakeview2026'), u.username)
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password('StaffPass123!'))
+
+    def test_student_can_log_in_with_id_after_reset(self):
+        page = self.post_action([self.students[5].pk])
+        response, _ = self.run_progress(self.confirm_from_page(page, mode='id_number'))
+        student_client = self.client_class()
+        student_client.post(reverse('student_login'), {'username': 'LCE/NCE/BED/24/0005', 'password': 'LCE/NCE/BED/24/0005'})
+        self.assertEqual(student_client.get(RESULTS_URL).status_code, 200)
+
+    def test_logged_in_student_is_signed_out_after_reset(self):
+        student_client = self.client_class()
+        student_client.force_login(self.students[7])
+        self.assertIn('_auth_user_id', student_client.session)
+        page = self.post_action([self.students[7].pk])
+        self.confirm_from_page(page, mode='universal', universal_password='lakeview2026')
+        self.assertEqual(student_client.get(RESULTS_URL).status_code, 302)
+
+    def test_non_superuser_staff_cannot_use_it(self):
+        from django.contrib.auth.models import Permission
+        helper = User.objects.create_user(username='helper', password='x', user_type='staff', is_staff=True)
+        helper.user_permissions.add(*Permission.objects.filter(codename__in=['view_user', 'change_user']))
+        self.client.force_login(helper)
+        response = self.client.get(self.changelist)
+        self.assertNotContains(response, 'reset_student_passwords')
+        self.assertEqual(self.client.get(self.progress).status_code, 403)
+        self.post_action([self.students[0].pk])
+        self.assertTrue(User.objects.get(pk=self.students[0].pk).check_password('OldPass123!'))
+
+    def test_progress_url_without_queue_just_returns(self):
+        self.assertRedirects(self.client.get(self.progress), self.changelist, fetch_redirect_response=False)
+
+
+@override_settings(PASSWORD_HASHERS=FAST_HASHERS)
+class StudentPasswordResetAtScaleTests(StudentPasswordResetAdminTests.__base__):
+    changelist = StudentPasswordResetAdminTests.changelist
+    progress = StudentPasswordResetAdminTests.progress
+    hidden_fields = StudentPasswordResetAdminTests.hidden_fields
+    confirm_from_page = StudentPasswordResetAdminTests.confirm_from_page
+    run_progress = StudentPasswordResetAdminTests.run_progress
+    COUNT = 1200
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth.hashers import make_password
+        cls.admin = User.objects.create_superuser(username='boss', password='AdminPass123!', email='b@x.com')
+        old = make_password('OldPass123!')
+        User.objects.bulk_create([
+            User(username=f'bulk{i}', password=old, user_type='student', id_number=f'LCE/ND/CMP/24/{i:05d}', is_verified=True)
+            for i in range(cls.COUNT)
+        ])
+        cls.staff = User.objects.create_user(username='staffer', password='StaffPass123!', user_type='staff', is_verified=True)
+
+    def setUp(self):
+        self.client.force_login(self.admin)
+
+    def select_all_students(self):
+        first_page = list(User.objects.filter(user_type='student').order_by('username').values_list('pk', flat=True)[:100])
+        page = self.client.post(self.changelist + '?user_type__exact=student', {
+            'action': 'reset_student_passwords', 'index': 0, 'select_across': '1', '_selected_action': first_page,
+        })
+        self.assertContains(page, f'<strong>{self.COUNT} students</strong>', html=False)
+        self.assertLess(len(self.hidden_fields(page)), 200)  # Django rejects forms with more than 1000 fields
+        return page
+
+    def test_shared_password_for_1200_students(self):
+        page = self.select_all_students()
+        response = self.confirm_from_page(page, url=self.changelist + '?user_type__exact=student',
+                                          mode='universal', universal_password='lakeview2026')
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(User.objects.filter(user_type='student').count(), self.COUNT)
+        hashes = set(User.objects.filter(user_type='student').values_list('password', flat=True))
+        self.assertEqual(len(hashes), 1)
+        self.assertTrue(User.objects.filter(user_type='student').first().check_password('lakeview2026'))
+        self.assertTrue(User.objects.get(pk=self.staff.pk).check_password('StaffPass123!'))
+
+    def test_id_numbers_for_1200_students(self):
+        page = self.select_all_students()
+        response = self.confirm_from_page(page, url=self.changelist + '?user_type__exact=student', mode='id_number')
+        response, hops = self.run_progress(response)
+        self.assertEqual(hops, 30)  # 1200 / 40
+        wrong = [u.username for u in User.objects.filter(user_type='student') if not u.check_password(u.id_number)]
+        self.assertEqual(wrong, [])

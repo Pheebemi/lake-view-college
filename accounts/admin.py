@@ -1,9 +1,49 @@
-from django.contrib import admin
+from django import forms
+from django.contrib import admin, messages
+from django.contrib.auth import password_validation
 from django.contrib.auth.admin import UserAdmin as DefaultUserAdmin
+from django.contrib.auth.hashers import make_password
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.shortcuts import redirect
+from django.template.response import TemplateResponse
+from django.urls import path, reverse
 from .models import (User, StaffProfile, StudentProfile, AcademicRecord, PaymentTransaction,
     Faculty, Department, Course, CourseOffering, CourseRegistration, Enrollment,
     Verification, AcademicSession, Level, FeeStructure,
     ExamOfficerProfile, Result, SemesterGPA)
+
+# Each password hash takes a fraction of a second; hashing a few hundred in one
+# request would exceed the host's request timeout, so ID-number resets run in batches.
+PASSWORD_RESET_BATCH_SIZE = 40
+PASSWORD_RESET_QUEUE_KEY = 'student_password_reset_queue'
+
+
+class StudentPasswordResetForm(forms.Form):
+    MODE_ID = 'id_number'
+    MODE_UNIVERSAL = 'universal'
+    mode = forms.ChoiceField(
+        choices=[
+            (MODE_ID, "Each student's own ID number (e.g. LCE/NCE/BED/24/0001)"),
+            (MODE_UNIVERSAL, 'The same password for every selected student'),
+        ],
+        widget=forms.RadioSelect,
+        initial=MODE_ID,
+    )
+    universal_password = forms.CharField(required=False, widget=forms.TextInput(attrs={'autocomplete': 'off'}))
+
+    def clean(self):
+        cleaned = super().clean()
+        if cleaned.get('mode') == self.MODE_UNIVERSAL:
+            password = cleaned.get('universal_password', '')
+            if not password:
+                self.add_error('universal_password', 'Enter the password to give every selected student.')
+            else:
+                try:
+                    password_validation.validate_password(password)
+                except ValidationError as e:
+                    self.add_error('universal_password', e)
+        return cleaned
+
 
 # Customizing the User Admin
 @admin.register(User)
@@ -13,6 +53,103 @@ class UserAdmin(DefaultUserAdmin):
     list_display = ('username', 'email', 'user_type', 'id_number', 'is_verified')
     list_filter = ('user_type', 'is_verified')
     search_fields = ('username', 'email', 'id_number')
+    actions = ['reset_student_passwords']
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        if not request.user.is_superuser:
+            actions.pop('reset_student_passwords', None)
+        return actions
+
+    def get_urls(self):
+        custom = [
+            path('reset-student-passwords/progress/',
+                 self.admin_site.admin_view(self.reset_student_passwords_progress),
+                 name='accounts_user_reset_passwords_progress'),
+        ]
+        return custom + super().get_urls()
+
+    @admin.action(description='Reset passwords of selected students')
+    def reset_student_passwords(self, request, queryset):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        students = queryset.filter(user_type='student')
+        skipped_non_students = queryset.exclude(user_type='student').count()
+        missing_id = students.filter(id_number__isnull=True) | students.filter(id_number='')
+
+        form = StudentPasswordResetForm(request.POST if 'confirm' in request.POST else None)
+        if 'confirm' in request.POST and form.is_valid():
+            if form.cleaned_data['mode'] == StudentPasswordResetForm.MODE_UNIVERSAL:
+                hashed = make_password(form.cleaned_data['universal_password'])
+                ids = list(students.values_list('pk', flat=True))
+                User.objects.filter(pk__in=ids, user_type='student').update(password=hashed)
+                for user in User.objects.filter(pk__in=ids):
+                    self.log_change(request, user, 'Password reset by admin to the shared student password.')
+                self.message_user(request, f'Reset {len(ids)} student password(s) to the password you chose.', messages.SUCCESS)
+                if skipped_non_students:
+                    self.message_user(request, f'Skipped {skipped_non_students} selected account(s) that are not students.', messages.WARNING)
+                return None
+
+            ids = list(students.exclude(pk__in=missing_id.values('pk')).values_list('pk', flat=True))
+            request.session[PASSWORD_RESET_QUEUE_KEY] = {
+                'pending': ids, 'total': len(ids), 'done': 0,
+                'skipped_non_students': skipped_non_students, 'skipped_missing_id': missing_id.count(),
+            }
+            return redirect('admin:accounts_user_reset_passwords_progress')
+
+        context = {
+            **self.admin_site.each_context(request),
+            'title': 'Reset student passwords',
+            'opts': self.model._meta,
+            'form': form,
+            'queryset': queryset,
+            'student_count': students.count(),
+            'skipped_non_students': skipped_non_students,
+            'missing_id_count': missing_id.count(),
+            'action_checkbox_name': admin.helpers.ACTION_CHECKBOX_NAME,
+            # Re-post only what was ticked (at most one changelist page); with select_across Django
+            # rebuilds the full filtered queryset, keeping the form under DATA_UPLOAD_MAX_NUMBER_FIELDS.
+            'selected_ids': request.POST.getlist(admin.helpers.ACTION_CHECKBOX_NAME),
+            'select_across': request.POST.get('select_across') == '1',
+        }
+        return TemplateResponse(request, 'admin/accounts/user/reset_student_passwords.html', context)
+
+    def reset_student_passwords_progress(self, request):
+        if not request.user.is_superuser:
+            raise PermissionDenied
+        queue = request.session.get(PASSWORD_RESET_QUEUE_KEY)
+        changelist = reverse('admin:accounts_user_changelist')
+        if not queue:
+            return redirect(changelist)
+
+        batch, queue['pending'] = queue['pending'][:PASSWORD_RESET_BATCH_SIZE], queue['pending'][PASSWORD_RESET_BATCH_SIZE:]
+        users = list(User.objects.filter(pk__in=batch, user_type='student').exclude(id_number__isnull=True).exclude(id_number=''))
+        for user in users:
+            user.set_password(user.id_number)
+        User.objects.bulk_update(users, ['password'])
+        for user in users:
+            self.log_change(request, user, 'Password reset by admin to the student ID number.')
+        queue['done'] += len(users)
+        request.session[PASSWORD_RESET_QUEUE_KEY] = queue
+
+        if queue['pending']:
+            context = {
+                **self.admin_site.each_context(request),
+                'title': 'Resetting student passwords',
+                'opts': self.model._meta,
+                'done': queue['done'],
+                'total': queue['total'],
+                'percent': int(queue['done'] * 100 / queue['total']) if queue['total'] else 100,
+            }
+            return TemplateResponse(request, 'admin/accounts/user/reset_student_passwords_progress.html', context)
+
+        del request.session[PASSWORD_RESET_QUEUE_KEY]
+        self.message_user(request, f"Reset {queue['done']} student password(s) to each student's ID number.", messages.SUCCESS)
+        if queue['skipped_missing_id']:
+            self.message_user(request, f"Skipped {queue['skipped_missing_id']} student(s) with no ID number.", messages.WARNING)
+        if queue['skipped_non_students']:
+            self.message_user(request, f"Skipped {queue['skipped_non_students']} selected account(s) that are not students.", messages.WARNING)
+        return redirect(changelist)
 
     # Sections for editing a user
     fieldsets = (
