@@ -741,3 +741,67 @@ class ResultCodeTests(TestCase):
         self.assertEqual(self.client.get(self.codes_url).status_code, 200)
         self.assertEqual(self.client.get(self.print_url).status_code, 200)
         self.assertEqual(self.client.get(reverse('accounts:exam_officer_dashboard')).status_code, 200)
+
+    # --- table print layout ---
+
+    def test_table_print_groups_by_department(self):
+        a = self.code_for(self.student, self.s2)        # Business Education
+        b = self.code_for(self.other_nce, self.s2)      # Social Studies
+        used = self.make_student('LCE/NCE/BED/25/0011', 'Used', 'Code', 'nce', self.nce1)
+        u = self.code_for(used, self.s2, used=True)
+        nd = self.code_for(self.nd_student, self.s2)
+        late_id = self.make_student('LCE/NCE/ZZZ/25/0099', 'Late', 'Id', 'nce', self.nce1)  # Business Education, ID sorts last
+        c = self.code_for(late_id, self.s2)
+        self.client.force_login(self.officer)
+        response = self.client.get(self.print_url, {'session': self.s2.id, 'layout': 'table'})
+        self.assertTemplateUsed(response, 'accounts/exam_officer/print_result_codes_table.html')
+        depts = response.context['departments']
+        self.assertEqual([d.name for d, _ in depts], ['Business Education', 'Social Studies'])
+        self.assertEqual([[c.code for c in rows] for _, rows in depts], [[a.code, c.code], [b.code]])
+        self.assertNotContains(response, u.code)
+        self.assertNotContains(response, nd.code)
+        self.assertContains(response, '<th>Signature</th>', html=False)
+        self.assertEqual(response.content.decode().count('class="sheet"'), 2)
+        self.assertContains(response, 'Print 2 departments (3 students)')
+
+    def test_table_print_respects_department_filter_and_links_keep_filters(self):
+        self.code_for(self.student, self.s2)
+        theirs = self.code_for(self.other_nce, self.s2)
+        self.client.force_login(self.officer)
+        response = self.client.get(self.print_url, {'session': self.s2.id, 'department': self.dept.id, 'layout': 'table'})
+        self.assertEqual(len(response.context['departments']), 1)
+        self.assertNotContains(response, theirs.code)
+        self.assertIn(f'department={self.dept.id}', response.context['slips_url'])
+        self.assertNotIn('layout=table', response.context['slips_url'])
+        slips = self.client.get(self.print_url, {'session': self.s2.id, 'department': self.dept.id})
+        self.assertTemplateUsed(slips, 'accounts/exam_officer/print_result_codes.html')
+        self.assertIn('layout=table', slips.context['table_url'])
+        self.assertIn(f'department={self.dept.id}', slips.context['table_url'])
+
+    def test_table_print_rows_sorted_by_id_and_query_count_fixed(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.code_for(self.student, self.s2)
+        self.client.force_login(self.officer)
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.print_url, {'session': self.s2.id, 'layout': 'table'})
+        for i in (30, 12, 21):
+            s = self.make_student(f'LCE/NCE/BED/25/{i:04d}', 'Stu', str(i), 'nce', self.nce1)
+            self.code_for(s, self.s2)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.print_url, {'session': self.s2.id, 'layout': 'table'})
+        self.assertEqual(len(few), len(many))
+        ids = [c.student.user.id_number for c in response.context['departments'][0][1]]
+        self.assertEqual(ids, sorted(ids))
+
+    def test_table_print_empty_and_blocked_for_non_officers(self):
+        self.client.force_login(self.officer)
+        response = self.client.get(self.print_url, {'session': self.s2.id, 'layout': 'table'})
+        self.assertContains(response, 'No unused codes to print')
+        self.client.force_login(self.student.user)
+        self.assertEqual(self.client.get(self.print_url, {'layout': 'table'}).status_code, 302)
+
+    def test_result_codes_page_has_table_button(self):
+        self.code_for(self.student, self.s2)
+        self.client.force_login(self.officer)
+        self.assertContains(self.client.get(self.codes_url), 'Print as table (per department)')

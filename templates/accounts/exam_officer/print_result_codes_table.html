@@ -1,0 +1,82 @@
+{% load static %}<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Result Codes - {{ session.name }}</title>
+    <link rel="shortcut icon" type="image/png" href="{% static 'assets/images/logos/lakeview.jpg' %}" />
+    <style>
+        * { box-sizing: border-box; }
+        body { font-family: Arial, Helvetica, sans-serif; margin: 0; padding: 20px; color: #111; background: #f3f4f6; }
+        .toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+        .toolbar button, .toolbar a { padding: 8px 16px; border-radius: 6px; font-size: 14px; text-decoration: none; cursor: pointer; border: 1px solid #d1d5db; background: #fff; color: #111; }
+        .toolbar button { background: #4f46e5; color: #fff; border-color: #4f46e5; }
+        .sheet { background: #fff; padding: 24px; margin-bottom: 20px; }
+        .sheet + .sheet { break-before: page; page-break-before: always; }
+        .head { text-align: center; margin-bottom: 14px; }
+        .head img { height: 56px; }
+        .head h1 { font-size: 17px; margin: 6px 0 2px; }
+        .head p { font-size: 12px; margin: 2px 0; color: #333; }
+        .head h2 { font-size: 14px; margin: 8px 0 0; text-decoration: underline; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        thead { display: table-header-group; }
+        tr { break-inside: avoid; page-break-inside: avoid; }
+        th, td { border: 1px solid #555; padding: 6px 8px; text-align: left; }
+        th { background: #e5e7eb; }
+        td.sn { width: 36px; text-align: center; }
+        td.code { font-family: "Courier New", monospace; font-weight: bold; font-size: 13px; letter-spacing: 1px; white-space: nowrap; }
+        td.sign { width: 150px; }
+        .foot { font-size: 11px; color: #555; margin-top: 10px; display: flex; justify-content: space-between; }
+        .empty { background: #fff; padding: 40px; text-align: center; border-radius: 8px; }
+        @media print {
+            @page { size: A4; margin: 10mm; }
+            body { background: #fff; padding: 0; }
+            .toolbar { display: none; }
+            .sheet { padding: 0; margin: 0; }
+        }
+    </style>
+</head>
+<body>
+    <div class="toolbar">
+        <a href="{{ back_url }}">&larr; Back</a>
+        {% if codes %}<button onclick="window.print()">Print {{ departments|length }} department{{ departments|length|pluralize }} ({{ codes|length }} student{{ codes|length|pluralize }})</button>{% endif %}
+        <a href="{{ slips_url }}">Switch to slips</a>
+        <span style="font-size:13px;color:#555;">One page per department. Only codes that have not been used yet are listed.</span>
+    </div>
+
+    {% for department, rows in departments %}
+    <section class="sheet">
+        <div class="head">
+            <img src="{% static 'assets/images/logos/lakeview.jpg' %}" alt="">
+            <h1>LAKEVIEW COLLEGE OF EDUCATION</h1>
+            <p>Opposite Specialist Hospital, Off Jolly Nyame Way Jalingo, Taraba State.</p>
+            <h2>RESULT ACCESS CODES &mdash; {{ session.name }} SESSION</h2>
+            <p style="margin-top:6px;"><strong>Department:</strong> {{ department.name }} &nbsp;&bull;&nbsp; <strong>Students:</strong> {{ rows|length }}</p>
+        </div>
+        <table>
+            <thead>
+                <tr><th>S/N</th><th>Name</th><th>ID Number</th><th>Level</th><th>Result Code</th><th>Signature</th></tr>
+            </thead>
+            <tbody>
+                {% for access in rows %}
+                <tr>
+                    <td class="sn">{{ forloop.counter }}</td>
+                    <td>{{ access.student.user.get_full_name|upper|default:"-" }}</td>
+                    <td>{{ access.student.user.id_number }}</td>
+                    <td>{{ access.student.current_level.display_name }}</td>
+                    <td class="code">{{ access.code }}</td>
+                    <td class="sign"></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+        <div class="foot">
+            <span>Students: log in to the portal, open <b>My Results</b> and enter your code. Each code only works for its owner.</span>
+            <span>Printed {{ printed_on|date:"d M Y" }}</span>
+        </div>
+    </section>
+    {% empty %}
+    <div class="empty">No unused codes to print for {{ session.name|default:"this session" }} with these filters.</div>
+    {% endfor %}
+</body>
+</html>

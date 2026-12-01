@@ -688,14 +688,34 @@ def generate_student_result_code(request, student_id):
 @login_required
 @user_passes_test(is_exam_officer)
 def print_result_codes(request):
-    """Printable slips of unused codes for the filtered students."""
+    """Printable unused codes for the filtered students, as cut-out slips or a per-department table."""
+    from itertools import groupby
+    from urllib.parse import urlencode
     officer = request.user.examofficerprofile
     session, students, filters = _result_code_filters(request, officer)
-    codes = ResultAccessCode.objects.none()
+    layout = 'table' if request.GET.get('layout') == 'table' else 'slips'
+
+    codes = []
     if session:
-        codes = ResultAccessCode.objects.filter(
+        codes = list(ResultAccessCode.objects.filter(
             academic_session=session, student__in=students, used_at__isnull=True,
-        ).select_related('student__user', 'student__department', 'student__current_level').order_by('student__user__id_number')
-    return render(request, 'accounts/exam_officer/print_result_codes.html', {
-        'session': session, 'codes': codes, 'back_url': _result_codes_url(filters),
-    })
+        ).select_related('student__user', 'student__department', 'student__current_level').order_by(
+            'student__department__name', 'student__user__id_number'))
+        if layout == 'slips':
+            codes.sort(key=lambda c: c.student.user.id_number or '')
+
+    filter_qs = urlencode({k: v for k, v in filters.items() if v})
+    context = {
+        'session': session,
+        'codes': codes,
+        'back_url': _result_codes_url(filters),
+        'slips_url': f"{reverse('accounts:exam_officer_print_result_codes')}?{filter_qs}",
+        'table_url': f"{reverse('accounts:exam_officer_print_result_codes')}?{filter_qs}&layout=table",
+    }
+    if layout == 'table':
+        context['departments'] = [
+            (department, list(rows)) for department, rows in groupby(codes, key=lambda c: c.student.department)
+        ]
+        context['printed_on'] = timezone.now()
+        return render(request, 'accounts/exam_officer/print_result_codes_table.html', context)
+    return render(request, 'accounts/exam_officer/print_result_codes.html', context)

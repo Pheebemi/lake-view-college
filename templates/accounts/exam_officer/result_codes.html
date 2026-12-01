@@ -89,6 +89,10 @@
                    class="inline-flex items-center px-5 py-2.5 bg-white border border-gray-300 text-gray-800 text-sm font-semibold rounded-lg hover:bg-gray-50 shadow-sm">
                     <i class="ti ti-printer mr-1.5"></i> Print code slips
                 </a>
+                <a href="{% url 'accounts:exam_officer_print_result_codes' %}?{{ filter_qs }}&layout=table" target="_blank"
+                   class="inline-flex items-center px-5 py-2.5 bg-white border border-gray-300 text-gray-800 text-sm font-semibold rounded-lg hover:bg-gray-50 shadow-sm">
+                    <i class="ti ti-table mr-1.5"></i> Print as table (per department)
+                </a>
                 {% endif %}
             </div>
 
