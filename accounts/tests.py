@@ -805,3 +805,84 @@ class ResultCodeTests(TestCase):
         self.code_for(self.student, self.s2)
         self.client.force_login(self.officer)
         self.assertContains(self.client.get(self.codes_url), 'Print as table (per department)')
+
+
+class ResultsSheetTests(TestCase):
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+    url = reverse('accounts:exam_officer_results_sheet')
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)  # student is NCE 2 in 2025/2026, was NCE 1 in 2024/2025
+        officer = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer, defaults=dict(staff_id='EXO-1', can_manage_nce=True))
+        cls.officer = officer
+        cls.nd_faculty = Faculty.objects.create(name='School of ND', short_name='ND', programme_type='nd')
+        cls.nd_dept = Department.objects.create(faculty=cls.nd_faculty, name='Computer Science ND', short_name='CSN')
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def sheet(self, session, level, department=None, semester='both'):
+        return self.client.get(self.url, {'session': session.id, 'department': (department or self.dept).id,
+                                          'level': level.id, 'semester': semester})
+
+    def row_for(self, response, student):
+        return next(r for r in response.context['student_results'] if r['student'] == student)
+
+    def test_past_session_shows_promoted_students(self):
+        self.seed_three_semesters()
+        response = self.sheet(self.s1, self.nce1)
+        self.assertEqual(response.context['total_students'], 1)
+        row = self.row_for(response, self.student)
+        self.assertEqual(row['passed'], 'BED111(A), BED121(A), EDU111(E), EDU121(B), GSE111(B), GSE121(D)')
+        self.assertEqual(row['failed'], 'NIL')
+
+    def test_past_session_other_level_is_empty(self):
+        self.seed_three_semesters()
+        self.assertEqual(self.sheet(self.s1, self.nce2).context['total_students'], 0)
+
+    def test_current_session_lists_current_students_with_and_without_results(self):
+        self.seed_three_semesters()
+        no_results = self.make_student('LCE/NCE/BED/25/0050', 'New', 'Student', 'nce', self.nce2)
+        response = self.sheet(self.s2, self.nce2)
+        self.assertEqual(response.context['total_students'], 2)
+        row = self.row_for(response, self.student)
+        self.assertEqual((row['passed'], row['failed']), ('BED211(A)', 'BED212(F)'))
+        self.assertEqual(self.row_for(response, no_results)['passed'], '—')
+
+    def test_semester_filter_on_past_session(self):
+        self.seed_three_semesters()
+        row = self.row_for(self.sheet(self.s1, self.nce1, semester='second'), self.student)
+        self.assertEqual(row['passed'], 'BED121(A), EDU121(B), GSE121(D)')
+
+    def test_other_programme_department_not_shown(self):
+        nd_student = self.make_student('LCE/ND/CSN/24/0001', 'Nd', 'Student', 'nd', self.nd1)
+        StudentProfile.objects.filter(pk=nd_student.pk).update(department=self.nd_dept)
+        self.add_result(nd_student, 'COM101', 2, 30, 50, self.s2, 'first', self.nd1)
+        response = self.sheet(self.s2, self.nd1, department=self.nd_dept)
+        self.assertIsNone(response.context['selected_department'])
+        self.assertEqual(response.context['total_students'], 0)
+
+    def test_query_count_does_not_grow_with_students(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.seed_three_semesters()
+        with CaptureQueriesContext(connection) as few:
+            self.sheet(self.s1, self.nce1)
+        for i in range(15):
+            s = self.make_student(f'LCE/NCE/BED/24/{i+100:04d}', 'Extra', str(i), 'nce', self.nce2)
+            self.add_result(s, 'BED111', 2, 20, 50, self.s1, 'first', self.nce1)
+        with CaptureQueriesContext(connection) as many:
+            response = self.sheet(self.s1, self.nce1)
+        self.assertEqual(response.context['total_students'], 16)
+        self.assertEqual(len(few), len(many))
+
+    @override_settings(DEBUG=False)
+    def test_renders_with_debug_off(self):
+        self.seed_three_semesters()
+        response = self.sheet(self.s1, self.nce1)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'BED111(A)')

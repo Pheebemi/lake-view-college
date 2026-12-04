@@ -389,28 +389,32 @@ def department_results_sheet(request):
     selected_department = None
     selected_level = None
 
-    if dept_id and level_id:
-        selected_department = Department.objects.filter(id=dept_id).first()
-        selected_level = Level.objects.filter(id=level_id).first()
+    if dept_id and level_id and selected_session:
+        selected_department = available_departments.filter(id=dept_id).first()
+        selected_level = available_levels.filter(id=level_id).first()
 
         if selected_department and selected_level:
+            # Students are promoted after a session ends, so past sessions are found through the
+            # level frozen on each result rather than the student's current level/session.
             students = StudentProfile.objects.filter(
+                Q(results__academic_session=selected_session, results__level=selected_level) |
+                Q(current_session=selected_session, current_level=selected_level),
                 department=selected_department,
-                current_level=selected_level,
-                current_session=selected_session,
-            ).select_related('user').order_by('user__last_name', 'user__first_name')
+            ).distinct().select_related('user').order_by('user__last_name', 'user__first_name')
+
+            result_qs = Result.objects.filter(
+                student__in=students, academic_session=selected_session,
+            ).select_related('course').order_by('course__code')
+            if filter_semester in ('first', 'second'):
+                result_qs = result_qs.filter(semester=filter_semester)
+            results_by_student = {}
+            for r in result_qs:
+                results_by_student.setdefault(r.student_id, []).append(r)
 
             for student in students:
-                result_qs = Result.objects.filter(
-                    student=student,
-                    academic_session=selected_session,
-                ).select_related('course')
-
-                if filter_semester in ('first', 'second'):
-                    result_qs = result_qs.filter(semester=filter_semester)
-
-                passed = [f"{r.course.code}({r.grade})" for r in result_qs if r.grade != 'F']
-                failed = [f"{r.course.code}({r.grade})" for r in result_qs if r.grade == 'F']
+                student_result_list = results_by_student.get(student.id, [])
+                passed = [f"{r.course.code}({r.grade})" for r in student_result_list if r.grade != 'F']
+                failed = [f"{r.course.code}({r.grade})" for r in student_result_list if r.grade == 'F']
 
                 student_results.append({
                     'student': student,
