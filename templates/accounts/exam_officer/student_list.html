@@ -1,0 +1,116 @@
+{% extends 'layout/exam_officer_layout.html' %}
+{% load static %}
+
+{% block title %}Students{% endblock %}
+
+{% block layout %}
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-800 rounded-2xl p-8 text-white shadow-xl">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Students</h1>
+                        <p class="text-indigo-200 text-lg">Newest first &bull; {{ assigned_types|join:", " }}</p>
+                    </div>
+                    <a href="{% url 'accounts:exam_officer_create_student' %}" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-user-plus mr-2"></i> Create Student
+                    </a>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <form method="GET" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Search name, ID or email</label>
+                        <input type="text" name="q" value="{{ filters.q }}" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Department</label>
+                        <select name="department" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Departments</option>
+                            {% for dept in departments %}
+                            <option value="{{ dept.id }}" {% if filters.department == dept.id|stringformat:"d" %}selected{% endif %}>{{ dept.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Current Level</label>
+                        <select name="level" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Levels</option>
+                            {% for level in levels %}
+                            <option value="{{ level.id }}" {% if filters.level == level.id|stringformat:"d" %}selected{% endif %}>{{ level.display_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Current Session</label>
+                        <select name="session" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Sessions</option>
+                            {% for s in sessions %}
+                            <option value="{{ s.id }}" {% if filters.session == s.id|stringformat:"d" %}selected{% endif %}>{{ s.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button type="submit" class="inline-flex justify-center items-center px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition shadow-sm">
+                        <i class="ti ti-search mr-1.5"></i> Show
+                    </button>
+                </form>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="px-6 py-3 border-b text-sm text-gray-600">{{ page_obj.paginator.count }} student{{ page_obj.paginator.count|pluralize }}</div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-gray-50 text-gray-600 uppercase text-xs">
+                            <tr>
+                                <th class="px-4 py-3 text-left">Student</th>
+                                <th class="px-4 py-3 text-left">Department</th>
+                                <th class="px-4 py-3 text-left">Level</th>
+                                <th class="px-4 py-3 text-left">Session</th>
+                                <th class="px-4 py-3 text-left">Gender</th>
+                                <th class="px-4 py-3 text-left">Added</th>
+                                <th class="px-4 py-3 text-right">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100">
+                            {% for student in page_obj %}
+                            <tr class="hover:bg-gray-50">
+                                <td class="px-4 py-3">
+                                    <div class="font-semibold text-gray-900">{{ student.user.get_full_name|default:"-" }}</div>
+                                    <div class="text-xs text-gray-500">{{ student.user.id_number }}{% if student.user.email %} &bull; {{ student.user.email }}{% endif %}</div>
+                                </td>
+                                <td class="px-4 py-3 text-gray-700">{{ student.department.name }}</td>
+                                <td class="px-4 py-3 text-gray-700">{{ student.current_level.display_name }}</td>
+                                <td class="px-4 py-3 text-gray-700">{{ student.current_session.name|default:"-" }}</td>
+                                <td class="px-4 py-3 text-gray-700">{{ student.get_gender_display|default:"-" }}</td>
+                                <td class="px-4 py-3 text-gray-500 whitespace-nowrap">{{ student.user.date_joined|date:"d M Y" }}</td>
+                                <td class="px-4 py-3 text-right">
+                                    <a href="{% url 'accounts:exam_officer_edit_student' student.id %}?next={{ request.get_full_path|urlencode }}"
+                                       class="px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700">Edit</a>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="7" class="px-4 py-10 text-center text-gray-500">No students found.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {% if page_obj.paginator.num_pages > 1 %}
+            <div class="flex items-center justify-between">
+                <p class="text-sm text-gray-600">Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ page_obj.paginator.count }}</p>
+                <div class="flex items-center gap-2">
+                    {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Previous</a>{% endif %}
+                    <span class="px-3 py-1.5 text-sm font-semibold text-white bg-indigo-600 rounded-lg">{{ page_obj.number }}</span>
+                    {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Next</a>{% endif %}
+                </div>
+            </div>
+            {% endif %}
+
+        </div>
+    </main>
+</div>
+{% endblock %}

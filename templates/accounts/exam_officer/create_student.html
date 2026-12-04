@@ -1,7 +1,7 @@
 {% extends 'layout/exam_officer_layout.html' %}
 {% load static %}
 
-{% block title %}Create Student{% endblock %}
+{% block title %}{% if editing %}Edit Student{% else %}Create Student{% endif %}{% endblock %}
 
 {% block layout %}
 <div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
@@ -11,11 +11,16 @@
             <div class="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-800 rounded-2xl p-8 text-white shadow-xl">
                 <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
                     <div>
+                        {% if editing %}
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Edit Student</h1>
+                        <p class="text-indigo-200 text-lg">{{ editing.user.get_full_name }} &bull; {{ editing.user.id_number }}</p>
+                        {% else %}
                         <h1 class="text-2xl md:text-3xl font-bold mb-1">Create Student</h1>
                         <p class="text-indigo-200 text-lg">Add a student to your programmes &bull; {{ assigned_types|join:", " }}</p>
+                        {% endif %}
                     </div>
-                    <a href="{% url 'accounts:exam_officer_dashboard' %}" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
-                        <i class="ti ti-arrow-left mr-2"></i> Back to Dashboard
+                    <a href="{% if editing %}{{ back_url }}{% else %}{% url 'accounts:exam_officer_dashboard' %}{% endif %}" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-arrow-left mr-2"></i> {% if editing %}Back to Students{% else %}Back to Dashboard{% endif %}
                     </a>
                 </div>
             </div>
@@ -25,11 +30,16 @@
             {% else %}
             <form method="POST" class="bg-white rounded-2xl shadow-md border border-gray-100 p-6 space-y-6 max-w-4xl">
                 {% csrf_token %}
+                {% if editing and next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
                 <div>
                     <label class="block text-sm font-semibold text-gray-700 mb-1" for="id_number">Student ID Number *</label>
                     <input type="text" name="id_number" id="id_number" required value="{{ form.id_number }}" placeholder="e.g. LCE/NCE/BED/24/0001"
                            class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                    {% if editing %}
+                    <p class="text-xs text-gray-500 mt-1">The student logs in with this ID. If you correct it and their password is still the old ID, their password changes to the new ID.</p>
+                    {% else %}
                     <p class="text-xs text-gray-500 mt-1">The student logs in with this ID. Their first password is also this ID.</p>
+                    {% endif %}
                 </div>
 
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -94,7 +104,7 @@
 
                 <div class="flex justify-end">
                     <button type="submit" class="inline-flex items-center px-6 py-2.5 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-sm">
-                        <i class="ti ti-user-plus mr-1.5"></i> Create Student
+                        {% if editing %}<i class="ti ti-device-floppy mr-1.5"></i> Save Changes{% else %}<i class="ti ti-user-plus mr-1.5"></i> Create Student{% endif %}
                     </button>
                 </div>
             </form>

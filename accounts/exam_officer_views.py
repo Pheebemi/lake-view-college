@@ -725,45 +725,72 @@ def print_result_codes(request):
     return render(request, 'accounts/exam_officer/print_result_codes.html', context)
 
 
+STUDENT_FORM_FIELDS = ('first_name', 'last_name', 'email', 'id_number', 'gender', 'department', 'level',
+                       'admission_year', 'session')
+
+
+def _student_form_choices(officer):
+    assigned_types = officer.assigned_programme_types
+    departments = Department.objects.filter(faculty__programme_type__in=assigned_types).select_related('faculty').order_by('name')
+    levels = Level.objects.filter(programme_type__in=assigned_types, is_active=True).order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    return departments, levels, sessions
+
+
+def _validate_student_form(form, departments, levels, sessions, existing_user=None):
+    """Return (errors, department, level, session) for a create/edit student form."""
+    errors = []
+    for field, label in [('first_name', 'First name'), ('last_name', 'Last name'), ('id_number', 'ID number'),
+                         ('gender', 'Gender'), ('department', 'Department'), ('level', 'Level'), ('session', 'Session')]:
+        if not form[field]:
+            errors.append(f"{label} is required.")
+    department = departments.filter(id=form['department']).first() if form['department'].isdigit() else None
+    level = levels.filter(id=form['level']).first() if form['level'].isdigit() else None
+    session = sessions.filter(id=form['session']).first() if form['session'].isdigit() else None
+    if form['department'] and not department:
+        errors.append("Choose a department in your programmes.")
+    if form['level'] and not level:
+        errors.append("Choose a level in your programmes.")
+    if department and level and level.programme_type != department.faculty.programme_type:
+        errors.append(f"{level.display_name} is not a {department.faculty.get_programme_type_display()} level.")
+    if form['session'] and not session:
+        errors.append("Choose a valid session.")
+    if form['gender'] and form['gender'] not in ('M', 'F', 'O'):
+        errors.append("Choose a valid gender.")
+    others = User.objects.exclude(pk=existing_user.pk) if existing_user else User.objects.all()
+    if form['id_number'] and others.filter(id_number__iexact=form['id_number']).exists():
+        errors.append(f"A user with ID number '{form['id_number']}' already exists.")
+    if form['email'] and others.filter(email__iexact=form['email']).exists():
+        errors.append(f"A user with email '{form['email']}' already exists.")
+    return errors, department, level, session
+
+
+def _student_form_context(officer, form, departments, levels, sessions, **extra):
+    current_year = timezone.now().year
+    return {
+        'form': form,
+        'departments': departments,
+        'levels': levels,
+        'sessions': sessions,
+        'active_session': sessions.filter(is_active=True).first(),
+        'admission_years': [str(y) for y in range(current_year - 5, current_year + 2)],
+        'current_year': str(current_year),
+        'assigned_types': [t.upper() for t in officer.assigned_programme_types],
+        **extra,
+    }
+
+
 @login_required
 @user_passes_test(is_exam_officer)
 def create_student(request):
     """Create a student in one of the officer's programmes; the password starts as their ID number."""
     from django.db import transaction
     officer = request.user.examofficerprofile
-    assigned_types = officer.assigned_programme_types
-    departments = Department.objects.filter(faculty__programme_type__in=assigned_types).select_related('faculty').order_by('name')
-    levels = Level.objects.filter(programme_type__in=assigned_types, is_active=True).order_by('order')
-    sessions = AcademicSession.objects.order_by('-start_year', '-id')
-    active_session = sessions.filter(is_active=True).first()
-    current_year = timezone.now().year
-    form = {k: (request.POST.get(k) or '').strip() for k in
-            ('first_name', 'last_name', 'email', 'id_number', 'gender', 'department', 'level', 'admission_year', 'session')}
+    departments, levels, sessions = _student_form_choices(officer)
+    form = {k: (request.POST.get(k) or '').strip() for k in STUDENT_FORM_FIELDS}
 
     if request.method == 'POST':
-        errors = []
-        for field, label in [('first_name', 'First name'), ('last_name', 'Last name'), ('id_number', 'ID number'),
-                             ('gender', 'Gender'), ('department', 'Department'), ('level', 'Level'), ('session', 'Session')]:
-            if not form[field]:
-                errors.append(f"{label} is required.")
-        department = departments.filter(id=form['department']).first() if form['department'].isdigit() else None
-        level = levels.filter(id=form['level']).first() if form['level'].isdigit() else None
-        session = sessions.filter(id=form['session']).first() if form['session'].isdigit() else None
-        if form['department'] and not department:
-            errors.append("Choose a department in your programmes.")
-        if form['level'] and not level:
-            errors.append("Choose a level in your programmes.")
-        if department and level and level.programme_type != department.faculty.programme_type:
-            errors.append(f"{level.display_name} is not a {department.faculty.get_programme_type_display()} level.")
-        if form['session'] and not session:
-            errors.append("Choose a valid session.")
-        if form['gender'] and form['gender'] not in ('M', 'F', 'O'):
-            errors.append("Choose a valid gender.")
-        if form['id_number'] and User.objects.filter(id_number__iexact=form['id_number']).exists():
-            errors.append(f"A user with ID number '{form['id_number']}' already exists.")
-        if form['email'] and User.objects.filter(email__iexact=form['email']).exists():
-            errors.append(f"A user with email '{form['email']}' already exists.")
-
+        errors, department, level, session = _validate_student_form(form, departments, levels, sessions)
         if errors:
             for error in errors:
                 messages.error(request, error)
@@ -781,7 +808,7 @@ def create_student(request):
                     StudentProfile.objects.update_or_create(user=user, defaults=dict(
                         faculty=department.faculty, department=department, current_level=level,
                         programme_type=department.faculty.programme_type,
-                        admission_year=form['admission_year'] or str(current_year),
+                        admission_year=form['admission_year'] or str(timezone.now().year),
                         gender=form['gender'], current_session=session,
                     ))
             except Exception:
@@ -793,13 +820,97 @@ def create_student(request):
                                           f"Their password is their ID number.")
                 return redirect('accounts:exam_officer_create_student')
 
-    return render(request, 'accounts/exam_officer/create_student.html', {
-        'form': form,
+    return render(request, 'accounts/exam_officer/create_student.html',
+                  _student_form_context(officer, form, departments, levels, sessions))
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def student_list(request):
+    """Students in the officer's programmes, newest first, to review and correct records."""
+    from urllib.parse import urlencode
+    officer = request.user.examofficerprofile
+    departments, levels, sessions = _student_form_choices(officer)
+    filters = {k: (request.GET.get(k) or '').strip() for k in ('department', 'level', 'session', 'q')}
+
+    students = StudentProfile.objects.filter(
+        programme_type__in=officer.assigned_programme_types,
+    ).select_related('user', 'department', 'current_level', 'current_session')
+    if filters['department'].isdigit():
+        students = students.filter(department_id=filters['department'])
+    if filters['level'].isdigit():
+        students = students.filter(current_level_id=filters['level'])
+    if filters['session'].isdigit():
+        students = students.filter(current_session_id=filters['session'])
+    if filters['q']:
+        q = filters['q']
+        students = students.filter(Q(user__first_name__icontains=q) | Q(user__last_name__icontains=q) |
+                                   Q(user__id_number__icontains=q) | Q(user__email__icontains=q))
+    students = students.order_by('-user__date_joined', '-id')
+
+    page_obj = Paginator(students, 50).get_page(request.GET.get('page'))
+    return render(request, 'accounts/exam_officer/student_list.html', {
+        'page_obj': page_obj,
+        'filters': filters,
+        'filter_qs': urlencode({k: v for k, v in filters.items() if v}),
         'departments': departments,
         'levels': levels,
         'sessions': sessions,
-        'active_session': active_session,
-        'admission_years': [str(y) for y in range(current_year - 5, current_year + 2)],
-        'current_year': str(current_year),
-        'assigned_types': [t.upper() for t in assigned_types],
+        'assigned_types': [t.upper() for t in officer.assigned_programme_types],
     })
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def edit_student(request, student_id):
+    """Correct a student's details. A mistyped ID also moves the password if it is still the old ID."""
+    from django.db import transaction
+    from django.utils.http import url_has_allowed_host_and_scheme
+    officer = request.user.examofficerprofile
+    student = get_object_or_404(
+        StudentProfile.objects.select_related('user'), id=student_id,
+        programme_type__in=officer.assigned_programme_types,
+    )
+    user = student.user
+    departments, levels, sessions = _student_form_choices(officer)
+    next_url = request.POST.get('next') or request.GET.get('next') or ''
+    if not url_has_allowed_host_and_scheme(next_url, allowed_hosts={request.get_host()}):
+        next_url = ''
+    back_url = next_url or reverse('accounts:exam_officer_students')
+
+    if request.method == 'POST':
+        form = {k: (request.POST.get(k) or '').strip() for k in STUDENT_FORM_FIELDS}
+        errors, department, level, session = _validate_student_form(form, departments, levels, sessions, existing_user=user)
+        if errors:
+            for error in errors:
+                messages.error(request, error)
+        else:
+            old_id = user.id_number or ''
+            password_moved = False
+            with transaction.atomic():
+                if form['id_number'] != old_id and old_id and user.check_password(old_id):
+                    user.set_password(form['id_number'])
+                    password_moved = True
+                user.first_name, user.last_name = form['first_name'], form['last_name']
+                user.email, user.id_number = form['email'], form['id_number']
+                user.save()
+                student.department, student.faculty = department, department.faculty
+                student.programme_type = department.faculty.programme_type
+                student.current_level, student.current_session = level, session
+                student.gender = form['gender']
+                student.admission_year = form['admission_year'] or student.admission_year
+                student.save()
+            note = " Their password is now their new ID number." if password_moved else ""
+            messages.success(request, f"Saved {form['first_name']} {form['last_name']} ({form['id_number']}).{note}")
+            return redirect(back_url)
+    else:
+        form = {
+            'first_name': user.first_name, 'last_name': user.last_name, 'email': user.email or '',
+            'id_number': user.id_number or '', 'gender': student.gender or '',
+            'department': str(student.department_id or ''), 'level': str(student.current_level_id or ''),
+            'admission_year': student.admission_year or '', 'session': str(student.current_session_id or ''),
+        }
+
+    return render(request, 'accounts/exam_officer/create_student.html',
+                  _student_form_context(officer, form, departments, levels, sessions,
+                                        editing=student, back_url=back_url, next_url=next_url))

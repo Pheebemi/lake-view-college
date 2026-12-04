@@ -994,3 +994,158 @@ class ExamOfficerCreateStudentTests(TestCase):
     @override_settings(DEBUG=False)
     def test_renders_with_debug_off(self):
         self.assertEqual(self.client.get(self.url).status_code, 200)
+
+
+class ExamOfficerStudentListEditTests(TestCase):
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    list_url = reverse('accounts:exam_officer_students')
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.dept2 = Department.objects.create(faculty=cls.faculty, name='Social Studies', short_name='SOS')
+        cls.nd_faculty = Faculty.objects.create(name='School of ND', short_name='ND', programme_type='nd')
+        cls.nd_dept = Department.objects.create(faculty=cls.nd_faculty, name='Computer Science ND', short_name='CSN')
+        cls.officer = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.officer, defaults=dict(staff_id='EXO-1', can_manage_nce=True))
+        cls.newer = cls.make_student('LCE/NCE/SOS/26/0007', 'Typo', 'Nmae', 'nce', cls.nce1)
+        User.objects.filter(pk=cls.newer.user.pk).update(date_joined=timezone.now() + datetime.timedelta(minutes=5))
+        StudentProfile.objects.filter(pk=cls.newer.pk).update(department=cls.dept2)
+        User.objects.filter(pk=cls.newer.user.pk).update(password=make_password_for('LCE/NCE/SOS/26/0007'))
+        cls.nd_student = cls.make_student('LCE/ND/CSN/26/0001', 'Nd', 'Student', 'nd', cls.nd1)
+        StudentProfile.objects.filter(pk=cls.nd_student.pk).update(department=cls.nd_dept)
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def edit_url(self, student):
+        return reverse('accounts:exam_officer_edit_student', args=[student.id])
+
+    def form(self, student, **overrides):
+        u = User.objects.get(pk=student.user_id); p = StudentProfile.objects.get(pk=student.pk)
+        d = dict(first_name=u.first_name, last_name=u.last_name, email=u.email or '', id_number=u.id_number,
+                 gender=p.gender or 'F', department=p.department_id, level=p.current_level_id,
+                 admission_year=p.admission_year, session=p.current_session_id or '')
+        d.update(overrides)
+        return d
+
+    # --- list ---
+
+    def test_list_shows_programme_students_newest_first(self):
+        response = self.client.get(self.list_url)
+        ids = [s.user.id_number for s in response.context['page_obj']]
+        self.assertEqual(ids, ['LCE/NCE/SOS/26/0007', 'LCE/NCE/BED/24/0001'])
+        self.assertNotContains(response, 'LCE/ND/CSN/26/0001')
+        self.assertContains(response, self.edit_url(self.newer))
+
+    def test_list_filters(self):
+        get = lambda **f: [s.user.id_number for s in self.client.get(self.list_url, f).context['page_obj']]
+        self.assertEqual(get(department=self.dept.id), ['LCE/NCE/BED/24/0001'])
+        self.assertEqual(get(level=self.nce1.id), ['LCE/NCE/SOS/26/0007'])
+        self.assertEqual(get(session=self.s1.id), [])
+        self.assertEqual(get(q='typo'), ['LCE/NCE/SOS/26/0007'])
+        self.assertEqual(get(q='BED/24'), ['LCE/NCE/BED/24/0001'])
+
+    def test_list_query_count_fixed(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.list_url)
+        for i in range(20):
+            self.make_student(f'LCE/NCE/BED/26/{i+100:04d}', 'Bulk', str(i), 'nce', self.nce1)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.list_url)
+        self.assertEqual(response.context['page_obj'].paginator.count, 22)
+        self.assertEqual(len(few), len(many))
+
+    # --- edit ---
+
+    def test_edit_form_prefilled(self):
+        response = self.client.get(self.edit_url(self.newer))
+        self.assertContains(response, 'Edit Student')
+        self.assertContains(response, 'value="Typo"')
+        self.assertContains(response, 'value="LCE/NCE/SOS/26/0007"')
+        self.assertContains(response, 'Save Changes')
+
+    def test_edit_fixes_details(self):
+        next_url = self.list_url + '?q=typo'
+        response = self.client.post(self.edit_url(self.newer), self.form(
+            self.newer, first_name='Tobi', last_name='Name', email='tobi@example.com', gender='M',
+            department=self.dept.id, level=self.nce2.id, session=self.s1.id, next=next_url))
+        self.assertRedirects(response, next_url, fetch_redirect_response=False)
+        p = StudentProfile.objects.select_related('user').get(pk=self.newer.pk)
+        self.assertEqual((p.user.first_name, p.user.last_name, p.user.email, p.gender), ('Tobi', 'Name', 'tobi@example.com', 'M'))
+        self.assertEqual((p.department, p.faculty, p.programme_type, p.current_level, p.current_session),
+                         (self.dept, self.faculty, 'nce', self.nce2, self.s1))
+
+    def test_fixing_id_moves_password_when_still_old_id(self):
+        followed = self.client.post(self.edit_url(self.newer), self.form(self.newer, id_number='LCE/NCE/SOS/26/0008'), follow=True)
+        self.assertContains(followed, 'Their password is now their new ID number.')
+        u = User.objects.get(pk=self.newer.user_id)
+        self.assertEqual(u.id_number, 'LCE/NCE/SOS/26/0008')
+        self.assertTrue(u.check_password('LCE/NCE/SOS/26/0008'))
+        self.assertFalse(u.check_password('LCE/NCE/SOS/26/0007'))
+
+    def test_fixing_id_keeps_password_student_chose(self):
+        u = User.objects.get(pk=self.newer.user_id); u.set_password('MyOwnPass99!'); u.save()
+        self.client.post(self.edit_url(self.newer), self.form(self.newer, id_number='LCE/NCE/SOS/26/0008'))
+        u.refresh_from_db()
+        self.assertEqual(u.id_number, 'LCE/NCE/SOS/26/0008')
+        self.assertTrue(u.check_password('MyOwnPass99!'))
+
+    def test_saving_without_changing_id_keeps_password(self):
+        self.client.post(self.edit_url(self.newer), self.form(self.newer, first_name='Tobi'))
+        self.assertTrue(User.objects.get(pk=self.newer.user_id).check_password('LCE/NCE/SOS/26/0007'))
+
+    def test_duplicate_id_and_email_rejected_but_own_allowed(self):
+        User.objects.filter(pk=self.newer.user_id).update(email='mine@example.com')
+        response = self.client.post(self.edit_url(self.newer), self.form(self.newer, id_number='lce/nce/bed/24/0001'))
+        self.assertContains(response, 'already exists')
+        User.objects.create_user(username='t', password='x', email='taken@example.com', user_type='staff')
+        response = self.client.post(self.edit_url(self.newer), self.form(self.newer, email='TAKEN@example.com'))
+        self.assertContains(response, 'already exists')
+        self.assertEqual(User.objects.get(pk=self.newer.user_id).id_number, 'LCE/NCE/SOS/26/0007')
+        ok = self.client.post(self.edit_url(self.newer), self.form(self.newer, first_name='Same'))
+        self.assertEqual(ok.status_code, 302)
+
+    def test_invalid_department_or_level_changes_nothing(self):
+        before = StudentProfile.objects.get(pk=self.newer.pk).department_id
+        r1 = self.client.post(self.edit_url(self.newer), self.form(self.newer, department=self.nd_dept.id, level=self.nd1.id))
+        self.assertContains(r1, 'Choose a department in your programmes.')
+        r2 = self.client.post(self.edit_url(self.newer), self.form(self.newer, first_name='', level=self.nce2.id))
+        self.assertContains(r2, 'First name is required.')
+        p = StudentProfile.objects.get(pk=self.newer.pk)
+        self.assertEqual((p.department_id, p.current_level), (before, self.nce1))
+
+    def test_other_programme_student_not_editable(self):
+        self.assertEqual(self.client.get(self.edit_url(self.nd_student)).status_code, 404)
+        self.assertEqual(self.client.post(self.edit_url(self.nd_student), {'first_name': 'X'}).status_code, 404)
+
+    def test_next_cannot_point_offsite(self):
+        response = self.client.post(self.edit_url(self.newer), self.form(self.newer, next='https://evil.example.com/'))
+        self.assertRedirects(response, self.list_url, fetch_redirect_response=False)
+
+    def test_results_untouched_by_edit(self):
+        r = self.add_result(self.student, 'BED111', 2, 20, 50, self.s1, 'first', self.nce1)
+        self.client.post(self.edit_url(self.student), self.form(self.student, level=self.nce1.id, first_name='Renamed'))
+        r.refresh_from_db()
+        self.assertEqual((r.student_id, r.level, r.total_score), (self.student.id, self.nce1, Decimal('70.0')))
+
+    def test_non_officers_blocked(self):
+        for user in [self.student.user, User.objects.create_user(username='st', password='x', user_type='staff', is_verified=True)]:
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(self.list_url).status_code, 302)
+            self.client.post(self.edit_url(self.newer), self.form(self.newer, first_name='Hacked'))
+        self.assertEqual(User.objects.get(pk=self.newer.user_id).first_name, 'Typo')
+
+    @override_settings(DEBUG=False)
+    def test_pages_render_with_debug_off(self):
+        self.assertEqual(self.client.get(self.list_url).status_code, 200)
+        self.assertEqual(self.client.get(self.edit_url(self.newer)).status_code, 200)
+        self.assertContains(self.client.get(reverse('accounts:exam_officer_dashboard')), self.list_url)
+
+
+def make_password_for(raw):
+    from django.contrib.auth.hashers import make_password
+    return make_password(raw)
