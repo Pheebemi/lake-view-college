@@ -945,8 +945,9 @@ class ExamOfficerCreateStudentTests(TestCase):
         self.assertEqual(User.objects.filter(user_type='student', first_name='').count(), 0)
 
     def test_duplicate_id_and_email_rejected(self):
-        self.assert_not_created(self.client.post(self.url, self.data(id_number='lce/nce/bed/24/0001')),
-                                "already exists", id_number='lce/nce/bed/24/0001')
+        response = self.client.post(self.url, self.data(id_number='lce/nce/bed/24/0001'))
+        self.assertContains(response, 'already exists')
+        self.assertEqual(User.objects.filter(id_number__iexact='LCE/NCE/BED/24/0001').count(), 1)
         User.objects.create_user(username='taken', password='x', email='taken@example.com', user_type='staff')
         self.assert_not_created(self.client.post(self.url, self.data(email='TAKEN@example.com')), 'already exists')
 
