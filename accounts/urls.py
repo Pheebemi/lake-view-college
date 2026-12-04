@@ -47,6 +47,7 @@ urlpatterns = [
     path('exam-officer/staff/<int:staff_id>/assign/', exam_officer_views.assign_staff_course, name='exam_officer_assign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/unassign/<int:assignment_id>/', exam_officer_views.unassign_staff_course, name='exam_officer_unassign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/toggle-lock/', exam_officer_views.toggle_staff_lock, name='exam_officer_toggle_staff_lock'),
+    path('exam-officer/create-student/', exam_officer_views.create_student, name='exam_officer_create_student'),
     path('exam-officer/result-codes/', exam_officer_views.result_codes, name='exam_officer_result_codes'),
     path('exam-officer/result-codes/generate/', exam_officer_views.generate_result_codes, name='exam_officer_generate_result_codes'),
     path('exam-officer/result-codes/student/<int:student_id>/', exam_officer_views.generate_student_result_code, name='exam_officer_generate_student_result_code'),

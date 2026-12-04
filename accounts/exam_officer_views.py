@@ -723,3 +723,83 @@ def print_result_codes(request):
         context['printed_on'] = timezone.now()
         return render(request, 'accounts/exam_officer/print_result_codes_table.html', context)
     return render(request, 'accounts/exam_officer/print_result_codes.html', context)
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def create_student(request):
+    """Create a student in one of the officer's programmes; the password starts as their ID number."""
+    from django.db import transaction
+    officer = request.user.examofficerprofile
+    assigned_types = officer.assigned_programme_types
+    departments = Department.objects.filter(faculty__programme_type__in=assigned_types).select_related('faculty').order_by('name')
+    levels = Level.objects.filter(programme_type__in=assigned_types, is_active=True).order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    active_session = sessions.filter(is_active=True).first()
+    current_year = timezone.now().year
+    form = {k: (request.POST.get(k) or '').strip() for k in
+            ('first_name', 'last_name', 'email', 'id_number', 'gender', 'department', 'level', 'admission_year', 'session')}
+
+    if request.method == 'POST':
+        errors = []
+        for field, label in [('first_name', 'First name'), ('last_name', 'Last name'), ('id_number', 'ID number'),
+                             ('gender', 'Gender'), ('department', 'Department'), ('level', 'Level'), ('session', 'Session')]:
+            if not form[field]:
+                errors.append(f"{label} is required.")
+        department = departments.filter(id=form['department']).first() if form['department'].isdigit() else None
+        level = levels.filter(id=form['level']).first() if form['level'].isdigit() else None
+        session = sessions.filter(id=form['session']).first() if form['session'].isdigit() else None
+        if form['department'] and not department:
+            errors.append("Choose a department in your programmes.")
+        if form['level'] and not level:
+            errors.append("Choose a level in your programmes.")
+        if department and level and level.programme_type != department.faculty.programme_type:
+            errors.append(f"{level.display_name} is not a {department.faculty.get_programme_type_display()} level.")
+        if form['session'] and not session:
+            errors.append("Choose a valid session.")
+        if form['gender'] and form['gender'] not in ('M', 'F', 'O'):
+            errors.append("Choose a valid gender.")
+        if form['id_number'] and User.objects.filter(id_number__iexact=form['id_number']).exists():
+            errors.append(f"A user with ID number '{form['id_number']}' already exists.")
+        if form['email'] and User.objects.filter(email__iexact=form['email']).exists():
+            errors.append(f"A user with email '{form['email']}' already exists.")
+
+        if errors:
+            for error in errors:
+                messages.error(request, error)
+        else:
+            base_username = form['id_number'].replace('/', '_').lower()
+            username, counter = base_username, 1
+            while User.objects.filter(username=username).exists():
+                username, counter = f"{base_username}_{counter}", counter + 1
+            try:
+                with transaction.atomic():
+                    user = User(username=username, first_name=form['first_name'], last_name=form['last_name'],
+                                email=form['email'], user_type='student', id_number=form['id_number'], is_verified=True)
+                    user.set_password(form['id_number'])
+                    user.save()
+                    StudentProfile.objects.update_or_create(user=user, defaults=dict(
+                        faculty=department.faculty, department=department, current_level=level,
+                        programme_type=department.faculty.programme_type,
+                        admission_year=form['admission_year'] or str(current_year),
+                        gender=form['gender'], current_session=session,
+                    ))
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception("Exam officer student creation failed")
+                messages.error(request, "Could not create the student. Nothing was saved; please try again.")
+            else:
+                messages.success(request, f"Created {form['first_name']} {form['last_name']} ({form['id_number']}). "
+                                          f"Their password is their ID number.")
+                return redirect('accounts:exam_officer_create_student')
+
+    return render(request, 'accounts/exam_officer/create_student.html', {
+        'form': form,
+        'departments': departments,
+        'levels': levels,
+        'sessions': sessions,
+        'active_session': active_session,
+        'admission_years': [str(y) for y in range(current_year - 5, current_year + 2)],
+        'current_year': str(current_year),
+        'assigned_types': [t.upper() for t in assigned_types],
+    })

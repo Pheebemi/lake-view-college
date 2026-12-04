@@ -1,0 +1,125 @@
+{% extends 'layout/exam_officer_layout.html' %}
+{% load static %}
+
+{% block title %}Create Student{% endblock %}
+
+{% block layout %}
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-800 rounded-2xl p-8 text-white shadow-xl">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Create Student</h1>
+                        <p class="text-indigo-200 text-lg">Add a student to your programmes &bull; {{ assigned_types|join:", " }}</p>
+                    </div>
+                    <a href="{% url 'accounts:exam_officer_dashboard' %}" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-arrow-left mr-2"></i> Back to Dashboard
+                    </a>
+                </div>
+            </div>
+
+            {% if not departments %}
+            <div class="bg-white rounded-2xl shadow-md p-10 text-center text-gray-600">There are no departments in your programmes yet.</div>
+            {% else %}
+            <form method="POST" class="bg-white rounded-2xl shadow-md border border-gray-100 p-6 space-y-6 max-w-4xl">
+                {% csrf_token %}
+                <div>
+                    <label class="block text-sm font-semibold text-gray-700 mb-1" for="id_number">Student ID Number *</label>
+                    <input type="text" name="id_number" id="id_number" required value="{{ form.id_number }}" placeholder="e.g. LCE/NCE/BED/24/0001"
+                           class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                    <p class="text-xs text-gray-500 mt-1">The student logs in with this ID. Their first password is also this ID.</p>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="first_name">First Name *</label>
+                        <input type="text" name="first_name" id="first_name" required value="{{ form.first_name }}" class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="last_name">Last Name *</label>
+                        <input type="text" name="last_name" id="last_name" required value="{{ form.last_name }}" class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="email">Email (optional)</label>
+                        <input type="email" name="email" id="email" value="{{ form.email }}" class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="gender">Gender *</label>
+                        <select name="gender" id="gender" required class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                            <option value="">Select gender</option>
+                            <option value="M" {% if form.gender == 'M' %}selected{% endif %}>Male</option>
+                            <option value="F" {% if form.gender == 'F' %}selected{% endif %}>Female</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="department">Department *</label>
+                        <select name="department" id="department" required class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                            <option value="">Select department</option>
+                            {% for dept in departments %}
+                            <option value="{{ dept.id }}" data-type="{{ dept.faculty.programme_type }}" {% if form.department == dept.id|stringformat:"d" %}selected{% endif %}>{{ dept.name }} ({{ dept.faculty.get_programme_type_display }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="level">Level *</label>
+                        <select name="level" id="level" required class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                            <option value="">Select level</option>
+                            {% for level in levels %}
+                            <option value="{{ level.id }}" data-type="{{ level.programme_type }}" {% if form.level == level.id|stringformat:"d" %}selected{% endif %}>{{ level.display_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="admission_year">Admission Year *</label>
+                        <select name="admission_year" id="admission_year" required class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                            {% for year in admission_years %}
+                            <option value="{{ year }}" {% if form.admission_year %}{% if form.admission_year == year %}selected{% endif %}{% elif year == current_year %}selected{% endif %}>{{ year }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-semibold text-gray-700 mb-1" for="session">Academic Session *</label>
+                        <select name="session" id="session" required class="w-full px-3 py-2.5 border border-gray-300 rounded-lg">
+                            {% for s in sessions %}
+                            <option value="{{ s.id }}" {% if form.session %}{% if form.session == s.id|stringformat:"d" %}selected{% endif %}{% elif active_session and s.id == active_session.id %}selected{% endif %}>{{ s.name }}{% if s.is_active %} (current){% endif %}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex justify-end">
+                    <button type="submit" class="inline-flex items-center px-6 py-2.5 bg-indigo-600 text-white font-semibold rounded-lg hover:bg-indigo-700 shadow-sm">
+                        <i class="ti ti-user-plus mr-1.5"></i> Create Student
+                    </button>
+                </div>
+            </form>
+            {% endif %}
+
+        </div>
+    </main>
+</div>
+
+<script>
+    (function () {
+        var dept = document.getElementById('department');
+        var level = document.getElementById('level');
+        if (!dept || !level) return;
+        function sync() {
+            var type = dept.selectedOptions[0] && dept.selectedOptions[0].dataset.type;
+            Array.prototype.forEach.call(level.options, function (opt) {
+                if (!opt.value) return;
+                var show = !type || opt.dataset.type === type;
+                opt.hidden = !show;
+                if (!show && opt.selected) level.value = '';
+            });
+        }
+        dept.addEventListener('change', sync);
+        sync();
+    })();
+</script>
+{% endblock %}

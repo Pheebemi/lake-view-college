@@ -10,7 +10,7 @@ from django.utils import timezone
 
 from .models import (
     AcademicSession, Course, Department, ExamOfficerProfile, Faculty, Level, Result,
-    ResultAccessCode, SemesterGPA, StudentProfile, User,
+    ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
 
@@ -886,3 +886,110 @@ class ResultsSheetTests(TestCase):
         response = self.sheet(self.s1, self.nce1)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, 'BED111(A)')
+
+
+class ExamOfficerCreateStudentTests(TestCase):
+    url = reverse('accounts:exam_officer_create_student')
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.nd_faculty = Faculty.objects.create(name='School of ND', short_name='ND', programme_type='nd')
+        cls.nd_dept = Department.objects.create(faculty=cls.nd_faculty, name='Computer Science ND', short_name='CSN')
+        cls.officer = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.officer, defaults=dict(staff_id='EXO-1', can_manage_nce=True))
+        cls.both = User.objects.create_user(username='examboth', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.both, defaults=dict(staff_id='EXO-2', can_manage_nce=True, can_manage_nd=True))
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def data(self, **overrides):
+        d = dict(first_name='Zainab', last_name='Ibrahim', email='', id_number='LCE/NCE/BED/26/0001', gender='F',
+                 department=self.dept.id, level=self.nce1.id, admission_year='2026', session=self.s2.id)
+        d.update(overrides)
+        return d
+
+    def assert_not_created(self, response, message, id_number='LCE/NCE/BED/26/0001'):
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, message)
+        self.assertFalse(User.objects.filter(id_number=id_number).exists())
+
+    def test_creates_student_with_id_as_password(self):
+        response = self.client.post(self.url, self.data(email='zainab@example.com'), follow=True)
+        self.assertRedirects(response, self.url)
+        self.assertContains(response, 'Created Zainab Ibrahim (LCE/NCE/BED/26/0001). Their password is their ID number.')
+        user = User.objects.get(id_number='LCE/NCE/BED/26/0001')
+        self.assertEqual((user.user_type, user.is_verified, user.email), ('student', True, 'zainab@example.com'))
+        self.assertTrue(user.check_password('LCE/NCE/BED/26/0001'))
+        p = user.studentprofile
+        self.assertEqual((p.department, p.faculty, p.programme_type, p.current_level, p.current_session, p.gender, p.admission_year),
+                         (self.dept, self.faculty, 'nce', self.nce1, self.s2, 'F', '2026'))
+
+    def test_new_student_can_log_in_and_appears_in_result_codes(self):
+        from urllib.parse import urlencode
+        self.client.post(self.url, self.data())
+        codes_page = self.client.get(reverse('accounts:exam_officer_result_codes'))
+        self.assertContains(codes_page, 'LCE/NCE/BED/26/0001')
+        student_client = self.client_class()
+        response = student_client.post(reverse('student_login'),
+                                       urlencode({'username': 'LCE/NCE/BED/26/0001', 'password': 'LCE/NCE/BED/26/0001'}),
+                                       content_type='application/x-www-form-urlencoded')
+        self.assertRedirects(response, reverse('dashboard:student_dashboard'), fetch_redirect_response=False)
+
+    def test_required_fields(self):
+        response = self.client.post(self.url, self.data(first_name='', id_number='', gender=''))
+        for msg in ['First name is required.', 'ID number is required.', 'Gender is required.']:
+            self.assertContains(response, msg)
+        self.assertEqual(User.objects.filter(user_type='student', first_name='').count(), 0)
+
+    def test_duplicate_id_and_email_rejected(self):
+        self.assert_not_created(self.client.post(self.url, self.data(id_number='lce/nce/bed/24/0001')),
+                                "already exists", id_number='lce/nce/bed/24/0001')
+        User.objects.create_user(username='taken', password='x', email='taken@example.com', user_type='staff')
+        self.assert_not_created(self.client.post(self.url, self.data(email='TAKEN@example.com')), 'already exists')
+
+    def test_department_outside_programmes_rejected(self):
+        self.assert_not_created(self.client.post(self.url, self.data(department=self.nd_dept.id, level=self.nd1.id)),
+                                'Choose a department in your programmes.')
+
+    def test_level_must_match_department_programme(self):
+        self.client.force_login(self.both)
+        self.assert_not_created(self.client.post(self.url, self.data(level=self.nd1.id)), 'ND 1 is not a NCE level.')
+
+    def test_form_keeps_values_after_error(self):
+        response = self.client.post(self.url, self.data(gender=''))
+        self.assertContains(response, 'value="Zainab"')
+        self.assertContains(response, 'value="LCE/NCE/BED/26/0001"')
+
+    def test_failure_rolls_back_and_shows_error(self):
+        from unittest import mock
+        with mock.patch('accounts.exam_officer_views.StudentProfile.objects.update_or_create', side_effect=RuntimeError('boom')):
+            response = self.client.post(self.url, self.data())
+        self.assert_not_created(response, 'Could not create the student. Nothing was saved')
+
+    def test_page_only_lists_officer_programmes(self):
+        response = self.client.get(self.url)
+        self.assertContains(response, 'Business Education')
+        self.assertNotContains(response, 'Computer Science ND')
+        self.assertNotContains(response, '>ND 1<')
+
+    def test_non_officers_blocked(self):
+        staff = User.objects.create_user(username='st', password='x', user_type='staff', is_verified=True)
+        for user in [self.student.user, staff]:
+            self.client.force_login(user)
+            self.assertEqual(self.client.get(self.url).status_code, 302)
+            self.client.post(self.url, self.data())
+        self.assertFalse(User.objects.filter(id_number='LCE/NCE/BED/26/0001').exists())
+
+    def test_sidebar_link_and_hod_page_still_work(self):
+        self.assertContains(self.client.get(reverse('accounts:exam_officer_dashboard')), self.url)
+        hod = User.objects.create_user(username='hod', password='x', user_type='staff', is_verified=True)
+        StaffProfile.objects.filter(user=hod).update(is_head_of_department=True)
+        self.client.force_login(hod)
+        self.assertEqual(self.client.get(reverse('accounts:create_student')).status_code, 200)
+
+    @override_settings(DEBUG=False)
+    def test_renders_with_debug_off(self):
+        self.assertEqual(self.client.get(self.url).status_code, 200)
