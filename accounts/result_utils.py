@@ -3,7 +3,7 @@ and the staff-facing upload flow (for staff assigned to a course by an exam offi
 from collections import Counter
 
 from django.contrib import messages
-from django.db.models import Q
+from django.db.models import F, Q
 from django.shortcuts import get_object_or_404, redirect
 
 from .models import (
@@ -31,12 +31,24 @@ def resolve_result_session(request):
 
 
 def get_eligible_students(course, current_session, is_historical):
-    offering_dept_levels = CourseOffering.objects.filter(course=course).values_list('department_id', 'level_id')
+    offerings = CourseOffering.objects.filter(course=course).values_list(
+        'department_id', 'level_id', 'level__order', 'level__programme_type')
 
     student_q = Q()
     if not is_historical:
-        for dept_id, level_id in offering_dept_levels:
+        for dept_id, level_id, _, _ in offerings:
             student_q |= Q(department_id=dept_id, current_level_id=level_id, current_session=current_session)
+    else:
+        # Promotion moves a student one level and one session forward and keeps no history, so
+        # someone now in ND 2 (2025/2026) was in ND 1 in 2024/2025: they sit as many levels above
+        # the offering's level as sessions have passed since the session being viewed.
+        for dept_id, _, level_order, programme_type in offerings:
+            student_q |= Q(
+                department_id=dept_id,
+                current_level__programme_type=programme_type,
+                current_session__start_year__gte=current_session.start_year,
+                current_level__order=F('current_session__start_year') + (level_order - current_session.start_year),
+            )
 
     student_q |= Q(
         registrations__course=course,
@@ -54,23 +66,29 @@ def get_eligible_students(course, current_session, is_historical):
 
 
 def recalculate_gpas(course, current_session):
-    students_with_results = Result.objects.filter(
-        course=course, academic_session=current_session
-    ).values_list('student_id', flat=True).distinct()
+    # The level a result was earned at, not where the student is now (matters for past sessions).
+    result_levels = dict(
+        Result.objects.filter(course=course, academic_session=current_session).values_list('student_id', 'level_id')
+    )
 
     gpa_updated = 0
-    for student_id in students_with_results:
+    for student_id, result_level_id in result_levels.items():
         try:
             student_profile = StudentProfile.objects.get(id=student_id)
             semester_gpa, _ = SemesterGPA.objects.get_or_create(
                 student=student_profile,
                 academic_session=current_session,
                 semester=course.semester,
-                defaults={'level': student_profile.current_level},
+                defaults={'level_id': result_level_id},
             )
             semester_gpa.calculate_gpa()
             semester_gpa.calculate_cgpa()
             semester_gpa.save()
+            # Every semester record carries the overall CGPA, so the student's other records
+            # (e.g. a later session when an earlier one is added afterwards) need refreshing too.
+            for other in SemesterGPA.objects.filter(student=student_profile).exclude(pk=semester_gpa.pk):
+                other.calculate_cgpa()
+                other.save(update_fields=['cgpa'])
             gpa_updated += 1
         except Exception as e:
             print(f"Error calculating GPA for student {student_id}: {e}")
@@ -132,15 +150,23 @@ def build_students_data(all_students, course, current_session):
     registered_student_ids = set(
         CourseRegistration.objects.filter(course=course, status='registered').values_list('student_id', flat=True)
     )
-    results_map = {r.student_id: r for r in Result.objects.filter(course=course, academic_session=current_session)}
+    results_map = {r.student_id: r for r in Result.objects.filter(
+        course=course, academic_session=current_session).select_related('level')}
+    # The level a result is recorded under, which for a past session is not where the student is now.
+    offering_levels = {
+        o.department_id: o.level
+        for o in CourseOffering.objects.filter(course=course).select_related('level').order_by('-id')
+    }
 
     students_data = []
     for student in all_students:
         result = results_map.get(student.id)
         p_type = student.programme_type
         max_test, max_exam = get_score_limits(p_type)
+        result_level = result.level if result else offering_levels.get(student.department_id)
         students_data.append({
             'student': student,
+            'level': result_level or student.current_level,
             'is_registered': student.id in registered_student_ids,
             'has_result': result is not None,
             'test_score': result.test_score if result else '',

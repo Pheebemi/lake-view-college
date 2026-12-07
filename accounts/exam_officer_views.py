@@ -17,7 +17,7 @@ from .models import (
     StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code,
 )
 from .utils import resolve_login_username
-from .result_utils import handle_result_upload
+from .result_utils import handle_result_upload, get_eligible_students
 
 
 def is_exam_officer(user):
@@ -191,8 +191,7 @@ def select_course(request):
                 
                 cohort_size = StudentProfile.objects.filter(student_q).count() if course_offerings.exists() else 0
             else:
-                # Historical session: cohort_size based on current level is meaningless
-                cohort_size = 0
+                cohort_size = get_eligible_students(course, selected_session, True).count()
             
             registered = CourseRegistration.objects.filter(
                 course=course, status='registered', academic_session=selected_session

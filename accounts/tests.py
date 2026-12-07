@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import (
-    AcademicSession, Course, Department, ExamOfficerProfile, Faculty, Level, Result,
+    AcademicSession, Course, CourseOffering, CourseStaffAssignment, Department, ExamOfficerProfile, Faculty, Level, Result,
     ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
@@ -1192,3 +1192,152 @@ class ExamOfficerStudentListEditTests(TestCase):
 def make_password_for(raw):
     from django.contrib.auth.hashers import make_password
     return make_password(raw)
+
+
+class PastSessionResultUploadTests(TestCase):
+    """ND 1 students in 2024/2025 who were promoted to ND 2 for 2025/2026 still need their ND 1 results entered."""
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)  # s1=2024/2025, s2=2025/2026 (active), nce1/nce2/nd1
+        cls.nd_faculty = Faculty.objects.create(name='School of ND', short_name='ND', programme_type='nd')
+        cls.nd_dept = Department.objects.create(faculty=cls.nd_faculty, name='Computer Science ND', short_name='CSN')
+        cls.nd2, _ = Level.objects.get_or_create(name='ND2', defaults={'display_name': 'ND 2', 'order': 6, 'programme_type': 'nd'})
+        cls.officer = User.objects.create_user(username='examnd', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.officer, defaults=dict(staff_id='EXO-ND', can_manage_nd=True))
+        cls.nd1_course = Course.objects.create(code='CSN111', title='Intro to Computing', credits=3, semester='first', academic_session=cls.s1)
+        cls.nd2_course = Course.objects.create(code='CSN211', title='Databases', credits=3, semester='first', academic_session=cls.s2)
+        CourseOffering.objects.create(course=cls.nd1_course, department=cls.nd_dept, level=cls.nd1)
+        CourseOffering.objects.create(course=cls.nd2_course, department=cls.nd_dept, level=cls.nd2)
+        cls.promoted = cls.nd_student('LCE/ND/CSN/24/0001', 'Promoted', 'Student', cls.nd2, cls.s2)   # was ND1 in 2024/2025
+        cls.new_intake = cls.nd_student('LCE/ND/CSN/25/0002', 'New', 'Intake', cls.nd1, cls.s2)       # joined in 2025/2026
+        cls.older = cls.nd_student('LCE/ND/CSN/23/0003', 'Older', 'Cohort', cls.nd2, cls.s1)          # was already ND2 in 2024/2025
+
+    @classmethod
+    def nd_student(cls, id_number, first, last, level, session):
+        s = cls.make_student(id_number, first, last, 'nd', level)
+        StudentProfile.objects.filter(pk=s.pk).update(department=cls.nd_dept, faculty=cls.nd_faculty, current_session=session)
+        return StudentProfile.objects.get(pk=s.pk)
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def upload_url(self, course):
+        return reverse('accounts:exam_officer_upload_results', args=[course.id])
+
+    def listed(self, course, session):
+        response = self.client.get(self.upload_url(course), {'session': session.id})
+        self.assertEqual(response.status_code, 200)
+        return {row['student'].user.id_number for row in response.context['students_data']}
+
+    def post_scores(self, course, session, scores):
+        data = {}
+        for student, (test, exam) in scores.items():
+            data[f'test_{student.id}'] = test
+            data[f'exam_{student.id}'] = exam
+        return self.client.post(self.upload_url(course) + f'?session={session.id}', data)
+
+    def test_promoted_student_listed_for_previous_session_at_old_level(self):
+        listed = self.listed(self.nd1_course, self.s1)
+        self.assertIn('LCE/ND/CSN/24/0001', listed)
+        self.assertNotIn('LCE/ND/CSN/25/0002', listed)   # not here yet in 2024/2025
+        self.assertNotIn('LCE/ND/CSN/23/0003', listed)   # was ND 2 then, not ND 1
+
+    def test_older_cohort_listed_for_their_own_level_in_that_session(self):
+        self.assertEqual(self.listed(self.nd2_course, self.s1), {'LCE/ND/CSN/23/0003'})
+
+    def test_current_session_listing_unchanged(self):
+        self.assertEqual(self.listed(self.nd2_course, self.s2), {'LCE/ND/CSN/24/0001'})
+        self.assertEqual(self.listed(self.nd1_course, self.s2), {'LCE/ND/CSN/25/0002'})
+
+    def test_saving_past_results_keeps_the_level_they_were_at(self):
+        response = self.post_scores(self.nd1_course, self.s1, {self.promoted: ('30', '50')})
+        self.assertEqual(response.status_code, 302)
+        result = Result.objects.get(student=self.promoted, course=self.nd1_course)
+        self.assertEqual((result.academic_session, result.level, result.total_score, result.grade), (self.s1, self.nd1, Decimal('80.0'), 'A'))
+        gpa = SemesterGPA.objects.get(student=self.promoted, academic_session=self.s1, semester='first')
+        self.assertEqual((gpa.level, float(gpa.gpa), gpa.total_credits), (self.nd1, 4.0, 3))
+        self.promoted.refresh_from_db()
+        self.assertEqual((self.promoted.current_level, self.promoted.current_session), (self.nd2, self.s2))
+
+    def test_adding_old_results_refreshes_cgpa_on_later_semesters(self):
+        self.post_scores(self.nd2_course, self.s2, {self.promoted: ('20', '40')})       # 60 -> BC 3.0
+        later = SemesterGPA.objects.get(student=self.promoted, academic_session=self.s2)
+        self.assertEqual(float(later.cgpa), 3.0)
+        self.post_scores(self.nd1_course, self.s1, {self.promoted: ('30', '50')})       # 80 -> A 4.0, added afterwards
+        later.refresh_from_db()
+        self.assertEqual(float(later.gpa), 3.0)
+        self.assertEqual(float(later.cgpa), 3.5)                                         # (4*3 + 3*3) / 6
+        self.assertEqual(SemesterGPA.objects.get(student=self.promoted, academic_session=self.s1).level, self.nd1)
+
+    def test_scores_limits_still_enforced_for_past_session(self):
+        self.post_scores(self.nd1_course, self.s1, {self.promoted: ('45', '50')})       # ND test max is 40
+        self.assertFalse(Result.objects.filter(student=self.promoted).exists())
+
+    def test_past_results_show_under_old_level_on_results_sheet_and_student_page(self):
+        self.post_scores(self.nd1_course, self.s1, {self.promoted: ('30', '50')})
+        sheet = self.client.get(reverse('accounts:exam_officer_results_sheet'),
+                                {'session': self.s1.id, 'department': self.nd_dept.id, 'level': self.nd1.id})
+        self.assertEqual([r['student'] for r in sheet.context['student_results']], [self.promoted])
+        self.assertIn('CSN111(A)', sheet.context['student_results'][0]['passed'])
+        ResultAccessCode.objects.create(student=self.promoted, academic_session=self.s1)
+        code = ResultAccessCode.objects.get(student=self.promoted).code
+        self.client.force_login(self.promoted.user)
+        self.client.post(reverse('accounts:unlock_student_results'), {'code': code})
+        page = self.client.get(RESULTS_URL)
+        self.assertContains(page, 'CSN111')
+        self.assertEqual(page.context['semesters'][0]['level'], self.nd1)
+
+    def test_course_picker_counts_past_cohort(self):
+        response = self.client.get(reverse('accounts:exam_officer_select_course'),
+                                   {'session': self.s1.id, 'q': 'CSN111'})
+        row = response.context['course_data'][0]
+        self.assertEqual((row['total_eligible'], row['results_done'], row['is_complete']), (1, 0, False))
+        self.post_scores(self.nd1_course, self.s1, {self.promoted: ('30', '50')})
+        row = self.client.get(reverse('accounts:exam_officer_select_course'),
+                              {'session': self.s1.id, 'q': 'CSN111'}).context['course_data'][0]
+        self.assertEqual((row['total_eligible'], row['results_done'], row['is_complete']), (1, 1, True))
+
+    def test_other_programme_course_not_uploadable(self):
+        nce_officer = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=nce_officer, defaults=dict(staff_id='EXO-NCE', can_manage_nce=True))
+        self.client.force_login(nce_officer)
+        response = self.client.get(self.upload_url(self.nd1_course), {'session': self.s1.id})
+        self.assertRedirects(response, reverse('accounts:exam_officer_select_course'), fetch_redirect_response=False)
+
+    def test_query_count_does_not_grow_with_cohort(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.upload_url(self.nd1_course), {'session': self.s1.id})
+        for i in range(15):
+            self.nd_student(f'LCE/ND/CSN/24/{i+100:04d}', 'Bulk', str(i), self.nd2, self.s2)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.upload_url(self.nd1_course), {'session': self.s1.id})
+        self.assertEqual(len(response.context['students_data']), 16)
+        self.assertEqual(len(few), len(many))
+
+    def test_assigned_staff_get_the_same_past_session_list(self):
+        staff_user = User.objects.create_user(username='lecturer', password='x', user_type='staff', is_verified=True)
+        staff = StaffProfile.objects.get(user=staff_user)
+        CourseStaffAssignment.objects.create(staff=staff, course=self.nd1_course, assigned_by=self.officer)
+        self.client.force_login(staff_user)
+        url = reverse('accounts:staff_upload_result', args=[self.nd1_course.id])
+        response = self.client.get(url, {'session': self.s1.id})
+        self.assertEqual({r['student'].user.id_number for r in response.context['students_data']}, {'LCE/ND/CSN/24/0001'})
+        data = {f'test_{self.promoted.id}': '30', f'exam_{self.promoted.id}': '50'}
+        self.client.post(url + f'?session={self.s1.id}', data)
+        result = Result.objects.get(student=self.promoted, course=self.nd1_course)
+        self.assertEqual((result.academic_session, result.level), (self.s1, self.nd1))
+
+    def test_upload_page_shows_the_level_being_recorded_not_current_level(self):
+        response = self.client.get(self.upload_url(self.nd1_course), {'session': self.s1.id})
+        row = response.context['students_data'][0]
+        self.assertEqual((row['student'], row['level']), (self.promoted, self.nd1))
+        self.assertContains(response, '>ND 1</span>')
+        self.post_scores(self.nd1_course, self.s1, {self.promoted: ('30', '50')})
+        again = self.client.get(self.upload_url(self.nd1_course), {'session': self.s1.id})
+        self.assertEqual(again.context['students_data'][0]['level'], self.nd1)
+        current = self.client.get(self.upload_url(self.nd2_course), {'session': self.s2.id})
+        self.assertEqual(current.context['students_data'][0]['level'], self.nd2)
