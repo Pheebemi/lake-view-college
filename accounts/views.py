@@ -870,9 +870,11 @@ def student_results(request):
         group['credits'] += result.course.credits
         group['quality_points'] += float(result.grade_point) * result.course.credits
 
-    unlocked_session_ids = set(
-        ResultAccessCode.objects.filter(student=student, used_at__isnull=False).values_list('academic_session_id', flat=True)
-    )
+    # Unlocks last for one view: a page load straight after entering a code keeps them
+    # (so several sessions can be unlocked in a row); any other visit starts locked again.
+    if not request.session.pop(RESULTS_UNLOCK_FRESH_KEY, False):
+        request.session[RESULTS_UNLOCKED_KEY] = []
+    unlocked_session_ids = set(request.session.get(RESULTS_UNLOCKED_KEY, []))
 
     semesters = []
     locked_sessions = []
@@ -911,8 +913,12 @@ def student_results(request):
     return render(request, 'accounts/student_results.html', context)
 
 
+RESULTS_UNLOCKED_KEY = 'results_unlocked_sessions'
+RESULTS_UNLOCK_FRESH_KEY = 'results_unlock_fresh'
+
+
 @login_required
-@ratelimit(key='user', rate='10/h', method='POST', block=False)
+@ratelimit(key='user', rate='30/h', method='POST', block=False)
 @require_http_methods(['POST'])
 def unlock_student_results(request):
     if request.user.user_type != 'student':
@@ -929,12 +935,15 @@ def unlock_student_results(request):
     access = ResultAccessCode.objects.filter(
         student=student, code=normalize_result_code(request.POST.get('code'))
     ).select_related('academic_session').first()
+    request.session[RESULTS_UNLOCK_FRESH_KEY] = True
     if access is None:
         messages.error(request, "That result code is not valid. Check the code from your exam officer.")
-    elif access.is_used:
-        messages.info(request, f"Your {access.academic_session.name} results are already unlocked.")
     else:
-        access.used_at = timezone.now()
-        access.save(update_fields=['used_at'])
+        unlocked = request.session.get(RESULTS_UNLOCKED_KEY, [])
+        if access.academic_session_id not in unlocked:
+            request.session[RESULTS_UNLOCKED_KEY] = unlocked + [access.academic_session_id]
+        if access.used_at is None:
+            access.used_at = timezone.now()
+            access.save(update_fields=['used_at'])
         messages.success(request, f"{access.academic_session.name} results unlocked.")
     return redirect('accounts:student_results')

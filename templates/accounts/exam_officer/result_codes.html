@@ -122,13 +122,12 @@
                                     {% if not access %}
                                     <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-gray-100 text-gray-600">No code</span>
                                     {% elif access.is_used %}
-                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-700">Used {{ access.used_at|date:"d M Y" }}</span>
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-700">First used {{ access.used_at|date:"d M Y" }}</span>
                                     {% else %}
                                     <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-700">Not used yet</span>
                                     {% endif %}
                                 </td>
                                 <td class="px-4 py-3 text-right">
-                                    {% if not access or not access.is_used %}
                                     <form method="POST" action="{% url 'accounts:exam_officer_generate_student_result_code' student.id %}"
                                           {% if access %}onsubmit="return confirm('Replace this code? The old code will stop working.');"{% endif %}>
                                         {% csrf_token %}
@@ -137,7 +136,6 @@
                                             {% if access %}Regenerate{% else %}Generate{% endif %}
                                         </button>
                                     </form>
-                                    {% endif %}
                                 </td>
                             </tr>
                             {% empty %}

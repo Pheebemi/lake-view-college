@@ -41,7 +41,7 @@
         <a href="{{ back_url }}">&larr; Back</a>
         {% if codes %}<button onclick="window.print()">Print {{ departments|length }} department{{ departments|length|pluralize }} ({{ codes|length }} student{{ codes|length|pluralize }})</button>{% endif %}
         <a href="{{ slips_url }}">Switch to slips</a>
-        <span style="font-size:13px;color:#555;">One page per department. Only codes that have not been used yet are listed.</span>
+        <span style="font-size:13px;color:#555;">One page per department. Students enter their code each time they view results.</span>
     </div>
 
     {% for department, rows in departments %}
@@ -71,12 +71,12 @@
             </tbody>
         </table>
         <div class="foot">
-            <span>Students: log in to the portal, open <b>My Results</b> and enter your code. Each code only works for its owner.</span>
+            <span>Students: log in to the portal, open <b>My Results</b> and enter your code each time. Each code only works for its owner.</span>
             <span>Printed {{ printed_on|date:"d M Y" }}</span>
         </div>
     </section>
     {% empty %}
-    <div class="empty">No unused codes to print for {{ session.name|default:"this session" }} with these filters.</div>
+    <div class="empty">No codes to print for {{ session.name|default:"this session" }} with these filters.</div>
     {% endfor %}
 </body>
 </html>

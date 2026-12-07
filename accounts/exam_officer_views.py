@@ -666,7 +666,7 @@ def generate_result_codes(request):
 @user_passes_test(is_exam_officer)
 @require_POST
 def generate_student_result_code(request, student_id):
-    """Create, or replace an unused, code for one student."""
+    """Create a code for one student, or replace their existing one."""
     officer = request.user.examofficerprofile
     student = get_object_or_404(StudentProfile, id=student_id, programme_type__in=officer.assigned_programme_types)
     session, _, filters = _result_code_filters(request, officer)
@@ -676,12 +676,11 @@ def generate_student_result_code(request, student_id):
 
     name = student.user.get_full_name() or student.user.id_number
     access = ResultAccessCode.objects.filter(student=student, academic_session=session).first()
-    if access and access.is_used:
-        messages.info(request, f"{name} has already used their {session.name} code; their results are unlocked.")
-    elif access:
+    if access:
         access.code = generate_result_code()
         access.generated_by = request.user
-        access.save(update_fields=['code', 'generated_by'])
+        access.used_at = None
+        access.save(update_fields=['code', 'generated_by', 'used_at'])
         messages.success(request, f"New code for {name}: {access.code}. The old code no longer works.")
     else:
         access = ResultAccessCode.objects.create(student=student, academic_session=session, generated_by=request.user)
@@ -692,7 +691,7 @@ def generate_student_result_code(request, student_id):
 @login_required
 @user_passes_test(is_exam_officer)
 def print_result_codes(request):
-    """Printable unused codes for the filtered students, as cut-out slips or a per-department table."""
+    """Printable codes for the filtered students, as cut-out slips or a per-department table."""
     from itertools import groupby
     from urllib.parse import urlencode
     officer = request.user.examofficerprofile
@@ -702,7 +701,7 @@ def print_result_codes(request):
     codes = []
     if session:
         codes = list(ResultAccessCode.objects.filter(
-            academic_session=session, student__in=students, used_at__isnull=True,
+            academic_session=session, student__in=students,
         ).select_related('student__user', 'student__department', 'student__current_level').order_by(
             'student__department__name', 'student__user__id_number'))
         if layout == 'slips':

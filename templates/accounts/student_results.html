@@ -82,7 +82,7 @@
                         <p class="text-gray-600 mt-1">
                             Enter the result code from your exam officer to view your results for:
                             {% for s in locked_sessions %}<strong>{{ s.name }}</strong>{% if not forloop.last %}, {% endif %}{% endfor %}.
-                            Each session has its own code.
+                            Each session has its own code, and you enter it every time you open this page.
                         </p>
                         <form method="post" action="{% url 'accounts:unlock_student_results' %}" class="mt-4 flex flex-col sm:flex-row gap-3">
                             {% csrf_token %}

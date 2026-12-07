@@ -34,7 +34,7 @@
         <a href="{{ back_url }}">&larr; Back</a>
         {% if codes %}<button onclick="window.print()">Print {{ codes|length }} slip{{ codes|length|pluralize }}</button>{% endif %}
         <a href="{{ table_url }}">Switch to table</a>
-        <span style="font-size:13px;color:#555;">Only codes that have not been used yet are printed.</span>
+        <span style="font-size:13px;color:#555;">Students enter their code each time they view results.</span>
     </div>
 
     {% if codes %}
@@ -49,12 +49,12 @@
             <div class="row"><b>ID Number:</b> {{ access.student.user.id_number }}</div>
             <div class="row"><b>Department:</b> {{ access.student.department.name }} &bull; {{ access.student.current_level.display_name }}</div>
             <div class="code">{{ access.code }}</div>
-            <div class="help">Log in to the student portal, open <b>My Results</b> and enter this code. It only works for this student.</div>
+            <div class="help">Log in to the student portal, open <b>My Results</b> and enter this code each time. It only works for this student. Keep it safe.</div>
         </div>
         {% endfor %}
     </div>
     {% else %}
-    <div class="empty">No unused codes to print for {{ session.name|default:"this session" }} with these filters.</div>
+    <div class="empty">No codes to print for {{ session.name|default:"this session" }} with these filters.</div>
     {% endif %}
 </body>
 </html>
