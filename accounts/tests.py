@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import (
-    AcademicSession, Course, CourseOffering, CourseStaffAssignment, Department, ExamOfficerProfile, Faculty, Level, Result,
+    AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, ExamOfficerProfile, Faculty, Level, Result,
     ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
@@ -1341,3 +1341,290 @@ class PastSessionResultUploadTests(TestCase):
         self.assertEqual(again.context['students_data'][0]['level'], self.nd1)
         current = self.client.get(self.upload_url(self.nd2_course), {'session': self.s2.id})
         self.assertEqual(current.context['students_data'][0]['level'], self.nd2)
+
+
+class CarryoverResultTests(TestCase):
+    """A student who failed a course sits it again with the students now taking it for the first time."""
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    nd_student = classmethod(PastSessionResultUploadTests.nd_student.__func__)
+    upload_url = PastSessionResultUploadTests.upload_url
+    listed = PastSessionResultUploadTests.listed
+    post_scores = PastSessionResultUploadTests.post_scores
+
+    @classmethod
+    def setUpTestData(cls):
+        PastSessionResultUploadTests.setUpTestData.__func__(cls)
+        # promoted: ND1 in 2024/2025 (failed CSN111), ND2 in 2025/2026.  new_intake: ND1 junior in 2025/2026.
+        cls.s0 = make_session('2023/2024', 2023)
+        cls.s3 = make_session('2026/2027', 2026)
+        cls.fail(cls.promoted, cls.nd1_course, cls.s1, cls.nd1, 10, 20)
+
+    @classmethod
+    def fail(cls, student, course, session, level, test, exam):
+        return Result.objects.create(student=student, course=course, academic_session=session, semester=course.semester,
+                                     level=level, test_score=Decimal(test), exam_score=Decimal(exam))
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def rows(self, course, session):
+        response = self.client.get(self.upload_url(course), {'session': session.id})
+        return {r['student'].user.id_number: r for r in response.context['students_data']}
+
+    def test_failed_student_listed_with_juniors(self):
+        rows = self.rows(self.nd1_course, self.s2)
+        self.assertEqual(set(rows), {'LCE/ND/CSN/24/0001', 'LCE/ND/CSN/25/0002'})
+        carry, junior = rows['LCE/ND/CSN/24/0001'], rows['LCE/ND/CSN/25/0002']
+        self.assertEqual((carry['is_carryover'], carry['failed_in'], carry['level']), (True, '2024/2025', self.nd2))
+        self.assertEqual((junior['is_carryover'], junior['level']), (False, self.nd1))
+        self.assertContains(self.client.get(self.upload_url(self.nd1_course), {'session': self.s2.id}),
+                            'Carry-over &bull; failed 2024/2025')
+
+    def test_students_who_passed_are_not_listed(self):
+        self.fail(self.older, self.nd1_course, self.s0, self.nd1, 30, 40)   # passed in 2023/2024
+        self.assertNotIn('LCE/ND/CSN/23/0003', self.rows(self.nd1_course, self.s2))
+
+    def test_failure_in_another_course_does_not_list(self):
+        self.fail(self.older, self.nd2_course, self.s0, self.nd2, 5, 10)
+        self.assertNotIn('LCE/ND/CSN/23/0003', self.rows(self.nd1_course, self.s2))
+
+    def test_failed_then_passed_is_no_longer_a_carryover(self):
+        self.fail(self.older, self.nd1_course, self.s0, self.nd1, 5, 10)    # failed 2023/2024
+        self.fail(self.older, self.nd1_course, self.s1, self.nd1, 30, 40)   # passed 2024/2025
+        self.assertNotIn('LCE/ND/CSN/23/0003', self.rows(self.nd1_course, self.s2))
+
+    def test_failed_twice_is_still_a_carryover_and_shows_both_sessions(self):
+        self.fail(self.promoted, self.nd1_course, self.s0, self.nd1, 5, 10)
+        row = self.rows(self.nd1_course, self.s2)['LCE/ND/CSN/24/0001']
+        self.assertEqual(row['failed_in'], '2023/2024, 2024/2025')
+
+    def test_failure_session_itself_is_not_a_carryover(self):
+        row = self.rows(self.nd1_course, self.s1)['LCE/ND/CSN/24/0001']      # the failed result is listed, not flagged
+        self.assertFalse(row['is_carryover'])
+        self.assertEqual(row['grade'], 'F')
+
+    def test_resit_saved_in_new_session_at_current_level_and_old_failure_kept(self):
+        self.post_scores(self.nd1_course, self.s2, {
+            self.promoted: ('30', '30'),            # carry-over -> 60, BC
+            self.new_intake: ('20', '40'),          # junior -> 60
+        })
+        resit = Result.objects.get(student=self.promoted, course=self.nd1_course, academic_session=self.s2)
+        self.assertEqual((resit.level, resit.grade, resit.total_score), (self.nd2, 'BC', Decimal('60.0')))
+        old = Result.objects.get(student=self.promoted, course=self.nd1_course, academic_session=self.s1)
+        self.assertEqual((old.grade, old.level), ('F', self.nd1))
+        junior = Result.objects.get(student=self.new_intake, course=self.nd1_course, academic_session=self.s2)
+        self.assertEqual(junior.level, self.nd1)
+        gpa = SemesterGPA.objects.get(student=self.promoted, academic_session=self.s2, semester='first')
+        self.assertEqual((gpa.level, float(gpa.gpa)), (self.nd2, 3.0))
+
+    def test_editing_a_saved_resit_keeps_its_level(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30')})
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('35', '40')})
+        resit = Result.objects.get(student=self.promoted, course=self.nd1_course, academic_session=self.s2)
+        self.assertEqual((resit.level, resit.total_score), (self.nd2, Decimal('75.0')))
+        self.assertEqual(Result.objects.filter(student=self.promoted, course=self.nd1_course).count(), 2)
+
+    def test_passing_the_resit_removes_carryover_in_later_sessions(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30')})
+        self.assertNotIn('LCE/ND/CSN/24/0001', self.rows(self.nd1_course, self.s3))
+        self.assertTrue(self.rows(self.nd1_course, self.s2)['LCE/ND/CSN/24/0001']['is_carryover'])   # still shown where it was sat
+
+    def test_failing_the_resit_keeps_them_for_next_session(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('5', '10')})
+        self.assertIn('LCE/ND/CSN/24/0001', self.rows(self.nd1_course, self.s3))
+
+    def test_student_sees_both_attempts_in_their_sessions(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30')})
+        for session in (self.s1, self.s2):
+            ResultAccessCode.objects.create(student=self.promoted, academic_session=session)
+        self.client.force_login(self.promoted.user)
+        for session in (self.s1, self.s2):
+            code = ResultAccessCode.objects.get(student=self.promoted, academic_session=session).code
+            self.client.post(reverse('accounts:unlock_student_results'), {'code': code})
+        page = self.client.get(RESULTS_URL)
+        sems = {s['session'].name: s for s in page.context['semesters']}
+        self.assertEqual([(r.course.code, r.grade) for r in sems['2024/2025']['results']], [('CSN111', 'F')])
+        self.assertEqual([(r.course.code, r.grade) for r in sems['2025/2026']['results']], [('CSN111', 'BC')])
+        self.assertEqual(sems['2025/2026']['level'], self.nd2)
+
+    def test_results_sheet_shows_resit_under_current_level_only(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30'), self.new_intake: ('20', '40')})
+        sheet = lambda level: [
+            (r['student'].user.id_number, r['passed']) for r in self.client.get(
+                reverse('accounts:exam_officer_results_sheet'),
+                {'session': self.s2.id, 'department': self.nd_dept.id, 'level': level.id}).context['student_results']]
+        self.assertEqual(sheet(self.nd2), [('LCE/ND/CSN/24/0001', 'CSN111(BC)')])
+        self.assertEqual(sheet(self.nd1), [('LCE/ND/CSN/25/0002', 'CSN111(BC)')])
+
+    def test_course_list_not_complete_until_juniors_have_scores_too(self):
+        url = reverse('accounts:exam_officer_select_course')
+        get_row = lambda: self.client.get(url, {'session': self.s2.id, 'q': 'CSN111'}).context['course_data'][0]
+        row = get_row()
+        self.assertEqual((row['total_eligible'], row['results_done'], row['is_complete']), (1, 0, False))
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30')})
+        row = get_row()
+        self.assertEqual((row['total_eligible'], row['results_done'], row['is_complete']), (2, 1, False))
+        self.post_scores(self.nd1_course, self.s2, {self.new_intake: ('20', '40')})
+        self.assertTrue(get_row()['is_complete'])
+
+    def test_abandoned_carryover_does_not_block_completion_of_old_sessions(self):
+        row = self.client.get(reverse('accounts:exam_officer_select_course'),
+                              {'session': self.s3.id, 'q': 'CSN111'}).context['course_data'][0]
+        self.assertEqual(row['results_done'], 0)
+        self.assertFalse(row['is_complete'])
+
+    def test_assigned_staff_see_carryovers_too(self):
+        staff_user = User.objects.create_user(username='lecturer', password='x', user_type='staff', is_verified=True)
+        CourseStaffAssignment.objects.create(staff=StaffProfile.objects.get(user=staff_user), course=self.nd1_course, assigned_by=self.officer)
+        self.client.force_login(staff_user)
+        url = reverse('accounts:staff_upload_result', args=[self.nd1_course.id])
+        rows = {r['student'].user.id_number: r for r in self.client.get(url, {'session': self.s2.id}).context['students_data']}
+        self.assertTrue(rows['LCE/ND/CSN/24/0001']['is_carryover'])
+        self.client.post(url + f'?session={self.s2.id}', {f'test_{self.promoted.id}': '30', f'exam_{self.promoted.id}': '30'})
+        self.assertEqual(Result.objects.get(student=self.promoted, course=self.nd1_course, academic_session=self.s2).level, self.nd2)
+
+    def test_query_count_does_not_grow_with_carryovers(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.upload_url(self.nd1_course), {'session': self.s2.id})
+        for i in range(12):
+            s = self.nd_student(f'LCE/ND/CSN/24/{i+200:04d}', 'Carry', str(i), self.nd2, self.s2)
+            self.fail(s, self.nd1_course, self.s1, self.nd1, 5, 10)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.upload_url(self.nd1_course), {'session': self.s2.id})
+        self.assertEqual(len(response.context['students_data']), 14)
+        self.assertEqual(len(few), len(many))
+
+    def test_first_attempt_outside_cohort_keeps_course_level_when_edited(self):
+        extra = Course.objects.create(code='CSN121', title='Extra', credits=2, semester='second', academic_session=self.s2)
+        CourseOffering.objects.create(course=extra, department=self.nd_dept, level=self.nd1)
+        CourseRegistration.objects.create(student=self.promoted, course=extra, academic_session=self.s2, status='registered')
+        self.post_scores(extra, self.s2, {self.promoted: ('5', '10')})          # first attempt, an F
+        self.post_scores(extra, self.s2, {self.promoted: ('6', '12')})          # edited
+        self.assertEqual(Result.objects.get(student=self.promoted, course=extra).level, self.nd1)
+
+    def test_graduated_student_can_still_sit_an_old_failed_course(self):
+        # promoted is at the final ND level; 2026/2027 is now the active session and they never wrote CSN111 again
+        self.s3.is_active = True
+        self.s3.save()
+        rows = self.rows(self.nd1_course, self.s3)
+        self.assertEqual(set(rows), {'LCE/ND/CSN/24/0001'})
+        self.assertEqual((rows['LCE/ND/CSN/24/0001']['is_carryover'], rows['LCE/ND/CSN/24/0001']['failed_in']), (True, '2024/2025'))
+        self.post_scores(self.nd1_course, self.s3, {self.promoted: ('30', '30')})
+        resit = Result.objects.get(student=self.promoted, course=self.nd1_course, academic_session=self.s3)
+        self.assertEqual((resit.level, resit.grade), (self.nd2, 'BC'))
+        self.assertEqual(SemesterGPA.objects.get(student=self.promoted, academic_session=self.s3).level, self.nd2)
+
+
+class OutstandingCoursesReportTests(TestCase):
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    nd_student = classmethod(PastSessionResultUploadTests.nd_student.__func__)
+    upload_url = PastSessionResultUploadTests.upload_url
+    post_scores = PastSessionResultUploadTests.post_scores
+    fail = CarryoverResultTests.fail
+    url = reverse('accounts:exam_officer_outstanding_courses')
+
+    @classmethod
+    def setUpTestData(cls):
+        PastSessionResultUploadTests.setUpTestData.__func__(cls)
+        cls.s0 = make_session('2023/2024', 2023)
+        # promoted: ND2 (final level) now, failed CSN111 in 2024/2025 and never passed it
+        cls.fail(cls.promoted, cls.nd1_course, cls.s1, cls.nd1, 10, 20)
+        # new_intake: ND1, failed CSN111 this session (not final level)
+        cls.fail(cls.new_intake, cls.nd1_course, cls.s2, cls.nd1, 5, 10)
+        # older: ND2, failed CSN211 in 2023/2024, passed it in 2024/2025 -> cleared
+        cls.fail(cls.older, cls.nd2_course, cls.s0, cls.nd2, 5, 10)
+        cls.fail(cls.older, cls.nd2_course, cls.s1, cls.nd2, 30, 40)
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def get(self, **params):
+        return self.client.get(self.url, params)
+
+    def ids(self, response):
+        return [r['student'].user.id_number for r in response.context['page_obj']]
+
+    def test_default_shows_only_students_still_owing(self):
+        response = self.get()
+        self.assertEqual(self.ids(response), ['LCE/ND/CSN/24/0001', 'LCE/ND/CSN/25/0002'])
+        self.assertEqual((response.context['total_students'], response.context['total_courses'], response.context['final_students']), (2, 2, 1))
+        promoted = response.context['page_obj'][0]
+        self.assertEqual([(c['course'].code, c['failed_in'], c['cleared_in']) for c in promoted['courses']], [('CSN111', ['2024/2025'], None)])
+        self.assertContains(response, 'failed 2024/2025')
+        self.assertContains(response, 'Final level')
+
+    def test_cleared_view_shows_failed_then_passed(self):
+        response = self.get(show='cleared')
+        self.assertEqual(self.ids(response), ['LCE/ND/CSN/23/0003'])
+        course = response.context['page_obj'][0]['courses'][0]
+        self.assertEqual((course['failed_in'], course['cleared_in']), (['2023/2024'], '2024/2025'))
+
+    def test_all_view_shows_every_failed_course_across_the_years(self):
+        response = self.get(show='all')
+        self.assertEqual(sorted(self.ids(response)), ['LCE/ND/CSN/23/0003', 'LCE/ND/CSN/24/0001', 'LCE/ND/CSN/25/0002'])
+        self.assertContains(response, 'failed 2023/2024 &middot; passed 2024/2025')
+
+    def test_graduated_student_who_has_not_resat_shows_as_owing_at_final_level(self):
+        response = self.get(finalists='1')
+        self.assertEqual(self.ids(response), ['LCE/ND/CSN/24/0001'])
+        self.assertTrue(response.context['page_obj'][0]['is_final'])
+
+    def test_resit_pass_moves_student_out_of_owing(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('30', '30')})
+        self.assertEqual(self.ids(self.get()), ['LCE/ND/CSN/25/0002'])
+        cleared = self.get(show='cleared')
+        self.assertIn('LCE/ND/CSN/24/0001', self.ids(cleared))
+        row = next(r for r in cleared.context['page_obj'] if r['student'] == self.promoted)
+        self.assertEqual(row['courses'][0]['cleared_in'], '2025/2026')
+        self.assertContains(cleared, 'passed 2025/2026')
+
+    def test_failed_resit_keeps_student_owing_and_lists_both_attempts(self):
+        self.post_scores(self.nd1_course, self.s2, {self.promoted: ('5', '10')})
+        row = next(r for r in self.get().context['page_obj'] if r['student'] == self.promoted)
+        self.assertEqual(row['courses'][0]['failed_in'], ['2024/2025', '2025/2026'])
+
+    def test_filters(self):
+        self.assertEqual(self.ids(self.get(department=self.nd_dept.id)), ['LCE/ND/CSN/24/0001', 'LCE/ND/CSN/25/0002'])
+        self.assertEqual(self.ids(self.get(level=self.nd1.id)), ['LCE/ND/CSN/25/0002'])
+        self.assertEqual(self.ids(self.get(session=self.s1.id)), ['LCE/ND/CSN/24/0001'])
+        self.assertEqual(self.ids(self.get(q='promoted')), ['LCE/ND/CSN/24/0001'])
+        self.assertEqual(self.ids(self.get(q='CSN/25')), ['LCE/ND/CSN/25/0002'])
+        self.assertEqual(self.ids(self.get(show='nonsense')), ['LCE/ND/CSN/24/0001', 'LCE/ND/CSN/25/0002'])
+
+    def test_multiple_failed_courses_listed_together(self):
+        self.fail(self.promoted, self.nd2_course, self.s2, self.nd2, 5, 10)
+        row = next(r for r in self.get().context['page_obj'] if r['student'] == self.promoted)
+        self.assertEqual([c['course'].code for c in row['courses']], ['CSN111', 'CSN211'])
+        self.assertEqual(self.get().context['total_courses'], 3)
+
+    def test_only_officers_own_programmes(self):
+        nce_officer = User.objects.create_user(username='examnce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=nce_officer, defaults=dict(staff_id='EXO-NCE', can_manage_nce=True))
+        self.client.force_login(nce_officer)
+        self.assertEqual(self.ids(self.get(show='all')), [])
+
+    def test_query_count_does_not_grow(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as few:
+            self.get(show='all')
+        for i in range(15):
+            s = self.nd_student(f'LCE/ND/CSN/24/{i+300:04d}', 'Many', str(i), self.nd2, self.s2)
+            self.fail(s, self.nd1_course, self.s1, self.nd1, 5, 10)
+            self.fail(s, self.nd2_course, self.s2, self.nd2, 5, 10)
+        with CaptureQueriesContext(connection) as many:
+            response = self.get(show='all')
+        self.assertEqual(response.context['total_students'], 18)
+        self.assertEqual(len(few), len(many))
+
+    def test_non_officers_blocked_and_sidebar_link(self):
+        self.assertContains(self.client.get(reverse('accounts:exam_officer_dashboard')), self.url)
+        for user in [self.promoted.user, User.objects.create_user(username='st', password='x', user_type='staff', is_verified=True)]:
+            self.client.force_login(user)
+            self.assertEqual(self.get().status_code, 302)
+
+    @override_settings(DEBUG=False)
+    def test_renders_with_debug_off(self):
+        self.assertEqual(self.get(show='all').status_code, 200)

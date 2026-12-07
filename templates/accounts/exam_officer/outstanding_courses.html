@@ -1,0 +1,148 @@
+{% extends 'layout/exam_officer_layout.html' %}
+{% load static %}
+
+{% block title %}Outstanding Courses{% endblock %}
+
+{% block layout %}
+<style>
+    @media print {
+        @page { size: A4 landscape; margin: 10mm; }
+        aside, nav, header, .no-print { display: none !important; }
+        .page-wrapper { margin-left: 0 !important; }
+        main { background: #fff !important; padding: 0 !important; overflow: visible !important; }
+        table { font-size: 11px; }
+        tr { break-inside: avoid; }
+    }
+</style>
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-800 rounded-2xl p-8 text-white shadow-xl no-print">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Outstanding Courses</h1>
+                        <p class="text-indigo-200 text-lg">Courses students failed, across all their years &bull; {{ assigned_types|join:", " }}</p>
+                    </div>
+                    <button onclick="window.print()" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-printer mr-2"></i> Print
+                    </button>
+                </div>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6 no-print">
+                <form method="GET" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Show</label>
+                        <select name="show" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="owing" {% if show == 'owing' %}selected{% endif %}>Still owing (not yet passed)</option>
+                            <option value="cleared" {% if show == 'cleared' %}selected{% endif %}>Failed, later passed</option>
+                            <option value="all" {% if show == 'all' %}selected{% endif %}>All failed courses</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Department</label>
+                        <select name="department" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Departments</option>
+                            {% for dept in departments %}
+                            <option value="{{ dept.id }}" {% if filters.department == dept.id|stringformat:"d" %}selected{% endif %}>{{ dept.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Current Level</label>
+                        <select name="level" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">All Levels</option>
+                            {% for level in levels %}
+                            <option value="{{ level.id }}" {% if filters.level == level.id|stringformat:"d" %}selected{% endif %}>{{ level.display_name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Failed in session</label>
+                        <select name="session" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="">Any session</option>
+                            {% for s in sessions %}
+                            <option value="{{ s.id }}" {% if filters.session == s.id|stringformat:"d" %}selected{% endif %}>{{ s.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="lg:col-span-2">
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Search name or ID</label>
+                        <input type="text" name="q" value="{{ filters.q }}" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg" />
+                    </div>
+                    <label class="flex items-center gap-2 text-sm text-gray-700 pb-2">
+                        <input type="checkbox" name="finalists" value="1" {% if filters.finalists == '1' %}checked{% endif %} class="rounded border-gray-300">
+                        Final level only (graduating / graduated)
+                    </label>
+                    <button type="submit" class="inline-flex justify-center items-center px-5 py-2 bg-indigo-600 text-white text-sm font-semibold rounded-lg hover:bg-indigo-700 transition shadow-sm">
+                        <i class="ti ti-search mr-1.5"></i> Show
+                    </button>
+                </form>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Students</div><div class="text-3xl font-bold text-gray-900">{{ total_students }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Courses</div><div class="text-3xl font-bold text-amber-600">{{ total_courses }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">At final level (graduating / graduated)</div><div class="text-3xl font-bold text-red-600">{{ final_students }}</div></div>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="min-w-full text-sm">
+                        <thead class="bg-gray-50 text-gray-600 uppercase text-xs">
+                            <tr>
+                                <th class="px-4 py-3 text-left">Student</th>
+                                <th class="px-4 py-3 text-left">Department / Level now</th>
+                                <th class="px-4 py-3 text-left">Failed courses</th>
+                                <th class="px-4 py-3 text-center">Count</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100">
+                            {% for row in page_obj %}
+                            <tr class="hover:bg-gray-50 align-top">
+                                <td class="px-4 py-3">
+                                    <div class="font-semibold text-gray-900">{{ row.student.user.get_full_name|default:"-" }}</div>
+                                    <div class="text-xs text-gray-500">{{ row.student.user.id_number }}</div>
+                                </td>
+                                <td class="px-4 py-3 text-gray-700">
+                                    {{ row.student.department.name }}
+                                    <div class="text-xs text-gray-500">{{ row.student.current_level.display_name }}
+                                        {% if row.is_final %}<span class="ml-1 px-2 py-0.5 rounded-full bg-red-100 text-red-700 font-semibold">Final level</span>{% endif %}
+                                    </div>
+                                </td>
+                                <td class="px-4 py-3">
+                                    <div class="flex flex-wrap gap-2">
+                                        {% for c in row.courses %}
+                                        <span class="px-2 py-1 rounded-lg text-xs {% if c.cleared_in %}bg-green-100 text-green-800{% else %}bg-amber-100 text-amber-800{% endif %}"
+                                              title="{{ c.course.title }}">
+                                            <b>{{ c.course.code }}</b> &middot; failed {{ c.failed_in|join:", " }}{% if c.cleared_in %} &middot; passed {{ c.cleared_in }}{% endif %}
+                                        </span>
+                                        {% endfor %}
+                                    </div>
+                                </td>
+                                <td class="px-4 py-3 text-center font-semibold">{{ row.courses|length }}</td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="4" class="px-4 py-10 text-center text-gray-500">No students found.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {% if page_obj.paginator.num_pages > 1 %}
+            <div class="flex items-center justify-between no-print">
+                <p class="text-sm text-gray-600">Showing {{ page_obj.start_index }}-{{ page_obj.end_index }} of {{ page_obj.paginator.count }} students</p>
+                <div class="flex items-center gap-2">
+                    {% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Previous</a>{% endif %}
+                    <span class="px-3 py-1.5 text-sm font-semibold text-white bg-indigo-600 rounded-lg">{{ page_obj.number }}</span>
+                    {% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&{{ filter_qs }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Next</a>{% endif %}
+                </div>
+            </div>
+            {% endif %}
+
+        </div>
+    </main>
+</div>
+{% endblock %}

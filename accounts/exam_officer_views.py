@@ -17,7 +17,7 @@ from .models import (
     StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code,
 )
 from .utils import resolve_login_username
-from .result_utils import handle_result_upload, get_eligible_students
+from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids
 
 
 def is_exam_officer(user):
@@ -189,9 +189,15 @@ def select_course(request):
                 for offering in course_offerings:
                     student_q |= Q(department=offering.department, current_level=offering.level, current_session=selected_session)
                 
-                cohort_size = StudentProfile.objects.filter(student_q).count() if course_offerings.exists() else 0
+                cohort_ids = set(StudentProfile.objects.filter(student_q).values_list('id', flat=True)) if course_offerings.exists() else set()
             else:
-                cohort_size = get_eligible_students(course, selected_session, True).count()
+                cohort_ids = set(get_eligible_students(course, selected_session, True, include_carryovers=False).values_list('id', flat=True))
+            # Carry-overs count once they have a score, so the course is not "complete" while juniors are missing.
+            cohort_ids |= set(Result.objects.filter(
+                course=course, academic_session=selected_session,
+                student_id__in=carryover_student_ids(course, selected_session),
+            ).values_list('student_id', flat=True))
+            cohort_size = len(cohort_ids)
             
             registered = CourseRegistration.objects.filter(
                 course=course, status='registered', academic_session=selected_session
@@ -912,3 +918,87 @@ def edit_student(request, student_id):
     return render(request, 'accounts/exam_officer/create_student.html',
                   _student_form_context(officer, form, departments, levels, sessions,
                                         editing=student, back_url=back_url, next_url=next_url))
+
+
+@login_required
+@user_passes_test(is_exam_officer)
+def outstanding_courses(request):
+    """Students in the officer's programmes who failed courses: still owing, later cleared, or all attempts."""
+    from collections import OrderedDict
+    from urllib.parse import urlencode
+    officer = request.user.examofficerprofile
+    assigned_types = officer.assigned_programme_types
+    departments = Department.objects.filter(faculty__programme_type__in=assigned_types).order_by('name')
+    levels = Level.objects.filter(programme_type__in=assigned_types, is_active=True).order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    filters = {k: (request.GET.get(k) or '').strip() for k in ('department', 'level', 'session', 'q', 'show', 'finalists')}
+    show = filters['show'] if filters['show'] in ('owing', 'cleared', 'all') else 'owing'
+    filters['show'] = show
+
+    # No "graduated" flag exists: students at the last level of their programme are the finalists/graduates.
+    final_level_ids = [
+        lvl.id for lvl in (
+            levels.filter(programme_type=t).order_by('-order').first() for t in assigned_types
+        ) if lvl
+    ]
+
+    failed = Result.objects.filter(grade='F', student__programme_type__in=assigned_types)
+    if filters['department'].isdigit():
+        failed = failed.filter(student__department_id=filters['department'])
+    if filters['level'].isdigit():
+        failed = failed.filter(student__current_level_id=filters['level'])
+    if filters['session'].isdigit():
+        failed = failed.filter(academic_session_id=filters['session'])
+    if filters['finalists'] == '1':
+        failed = failed.filter(student__current_level_id__in=final_level_ids)
+    if filters['q']:
+        q = filters['q']
+        failed = failed.filter(Q(student__user__first_name__icontains=q) | Q(student__user__last_name__icontains=q) |
+                               Q(student__user__id_number__icontains=q))
+    failed = failed.select_related(
+        'student__user', 'student__department', 'student__current_level', 'course', 'academic_session',
+    ).order_by('academic_session__start_year', 'academic_session_id', 'course__code')
+
+    attempts = list(failed)
+    passes = {}
+    for student_id, course_id, session_name in Result.objects.filter(
+        student_id__in={r.student_id for r in attempts},
+    ).exclude(grade='F').order_by('academic_session__start_year').values_list(
+        'student_id', 'course_id', 'academic_session__name',
+    ):
+        passes.setdefault((student_id, course_id), session_name)
+
+    by_student = OrderedDict()
+    for r in attempts:
+        entry = by_student.setdefault(r.student_id, {'student': r.student, 'courses': OrderedDict()})
+        course = entry['courses'].setdefault(r.course_id, {
+            'course': r.course, 'failed_in': [], 'cleared_in': passes.get((r.student_id, r.course_id)),
+        })
+        if r.academic_session.name not in course['failed_in']:
+            course['failed_in'].append(r.academic_session.name)
+
+    rows = []
+    for entry in by_student.values():
+        courses = [c for c in entry['courses'].values()
+                   if show == 'all' or (show == 'owing') == (c['cleared_in'] is None)]
+        if courses:
+            rows.append({
+                'student': entry['student'], 'courses': courses,
+                'is_final': entry['student'].current_level_id in final_level_ids,
+            })
+    rows.sort(key=lambda r: (r['student'].department.name, r['student'].user.id_number or ''))
+
+    page_obj = Paginator(rows, 50).get_page(request.GET.get('page'))
+    return render(request, 'accounts/exam_officer/outstanding_courses.html', {
+        'page_obj': page_obj,
+        'filters': filters,
+        'show': show,
+        'filter_qs': urlencode({k: v for k, v in filters.items() if v}),
+        'departments': departments,
+        'levels': levels,
+        'sessions': sessions,
+        'total_students': len(rows),
+        'total_courses': sum(len(r['courses']) for r in rows),
+        'final_students': sum(1 for r in rows if r['is_final']),
+        'assigned_types': [t.upper() for t in assigned_types],
+    })

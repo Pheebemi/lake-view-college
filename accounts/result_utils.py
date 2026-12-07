@@ -30,7 +30,22 @@ def resolve_result_session(request):
     return current_session, is_historical
 
 
-def get_eligible_students(course, current_session, is_historical):
+def carryover_student_ids(course, session):
+    """Students who failed this course in an earlier session and had not passed it before this one.
+
+    They sit the course again alongside the students now taking it for the first time.
+    """
+    if session is None:
+        return Result.objects.none().values_list('student_id', flat=True)
+    passed_before = Result.objects.filter(
+        course=course, academic_session__start_year__lt=session.start_year,
+    ).exclude(grade='F').values('student_id')
+    return Result.objects.filter(
+        course=course, grade='F', academic_session__start_year__lt=session.start_year,
+    ).exclude(student_id__in=passed_before).values_list('student_id', flat=True).distinct()
+
+
+def get_eligible_students(course, current_session, is_historical, include_carryovers=True):
     offerings = CourseOffering.objects.filter(course=course).values_list(
         'department_id', 'level_id', 'level__order', 'level__programme_type')
 
@@ -50,6 +65,8 @@ def get_eligible_students(course, current_session, is_historical):
                 current_level__order=F('current_session__start_year') + (level_order - current_session.start_year),
             )
 
+    if include_carryovers:
+        student_q |= Q(id__in=carryover_student_ids(course, current_session))
     student_q |= Q(
         registrations__course=course,
         registrations__academic_session=current_session,
@@ -95,10 +112,13 @@ def recalculate_gpas(course, current_session):
     return gpa_updated
 
 
-def save_uploaded_results(request, course, current_session, all_students, uploaded_by):
+def save_uploaded_results(request, course, current_session, all_students, uploaded_by, is_historical=False):
     """Save POSTed test/exam scores for all_students. Returns (saved_count, errors, gpa_updated)."""
     saved_count = 0
     errors = []
+    # A carry-over sits the course while in a higher level, so the result is recorded at the level
+    # they are in now, not the course's own level.
+    carryover_ids = set() if is_historical else set(carryover_student_ids(course, current_session))
     for student in all_students:
         test_score = request.POST.get(f"test_{student.id}", '').strip()
         exam_score = request.POST.get(f"exam_{student.id}", '').strip()
@@ -122,6 +142,8 @@ def save_uploaded_results(request, course, current_session, all_students, upload
 
             offering = CourseOffering.objects.filter(course=course, department=student.department).first()
             level = offering.level if offering else student.current_level
+            if student.id in carryover_ids and student.current_level_id:
+                level = student.current_level
 
             result, created = Result.objects.update_or_create(
                 student=student,
@@ -152,6 +174,12 @@ def build_students_data(all_students, course, current_session):
     )
     results_map = {r.student_id: r for r in Result.objects.filter(
         course=course, academic_session=current_session).select_related('level')}
+    carryover_failed_in = {}
+    for student_id, session_name in Result.objects.filter(
+        course=course, grade='F', student_id__in=carryover_student_ids(course, current_session),
+        academic_session__start_year__lt=current_session.start_year,
+    ).order_by('academic_session__start_year').values_list('student_id', 'academic_session__name'):
+        carryover_failed_in.setdefault(student_id, []).append(session_name)
     # The level a result is recorded under, which for a past session is not where the student is now.
     offering_levels = {
         o.department_id: o.level
@@ -166,7 +194,9 @@ def build_students_data(all_students, course, current_session):
         result_level = result.level if result else offering_levels.get(student.department_id)
         students_data.append({
             'student': student,
-            'level': result_level or student.current_level,
+            'is_carryover': student.id in carryover_failed_in,
+            'failed_in': ', '.join(carryover_failed_in.get(student.id, [])),
+            'level': (student.current_level if student.id in carryover_failed_in else result_level) or student.current_level,
             'is_registered': student.id in registered_student_ids,
             'has_result': result is not None,
             'test_score': result.test_score if result else '',
@@ -208,7 +238,7 @@ def handle_result_upload(request, course, redirect_url_name, redirect_args=None,
             messages.error(request, locked_message or "Your result upload access has been locked by the exam officer.")
         else:
             saved_count, errors, gpa_updated = save_uploaded_results(
-                request, course, current_session, all_students, request.user
+                request, course, current_session, all_students, request.user, is_historical=is_historical
             )
             for err in errors:
                 messages.warning(request, err)

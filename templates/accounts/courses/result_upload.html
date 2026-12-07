@@ -142,6 +142,7 @@
                                     </td>
                                     <td class="px-6 py-3 whitespace-nowrap">
                                         <span class="text-sm text-gray-800">{{ item.student.user.get_full_name }}</span>
+                                        {% if item.is_carryover %}<span class="ml-1 px-2 py-0.5 text-xs font-semibold rounded-full bg-amber-100 text-amber-800" title="Failed this course in {{ item.failed_in }}">Carry-over &bull; failed {{ item.failed_in }}</span>{% endif %}
                                     </td>
                                     <td class="px-6 py-3 whitespace-nowrap">
                                         <span class="px-2 py-1 text-xs font-medium rounded-lg bg-gray-100 text-gray-700">{{ item.level.display_name }}</span>
