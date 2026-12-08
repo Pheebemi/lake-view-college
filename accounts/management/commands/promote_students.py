@@ -78,10 +78,10 @@ class Command(BaseCommand):
                 nxt = next_level_for.get(level.pk)
 
                 if nxt is None:
-                    # Already at the top of their programme - session still moves,
-                    # level is left alone. These need a graduation decision.
+                    # Top of their programme (e.g. ND2, NCE2): they have finished, so they
+                    # are left exactly where they are - not moved into the new session.
                     final_level[f"{level.programme_type} {level.name}"] += 1
-                    student.current_session = target_session
+                    continue
                 else:
                     promoted[f"{level.programme_type} {level.name} -> {nxt.name}"] += 1
                     student.current_level = nxt
@@ -102,7 +102,7 @@ class Command(BaseCommand):
             self.stdout.write(f"  {key:<32} {n}")
         for key, n in sorted(final_level.items()):
             self.stdout.write(self.style.WARNING(
-                f"  {key} already at final level - session moved, level unchanged: {n}"
+                f"  {key} finished (final level) - left unchanged, not moved: {n}"
             ))
         if skipped_applicants:
             self.stdout.write(f"  Applicants skipped: {skipped_applicants}")

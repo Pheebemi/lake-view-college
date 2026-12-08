@@ -2308,3 +2308,33 @@ class ImportStudentFormTests(TestCase):
                             self.row('No Level', 'LCE/CS/25U/0002', 'c@x.com', level='')], commit=True)
         self.assertEqual([r['action'] for r in rep], ['FLAG', 'FLAG', 'FLAG'])
         self.assertEqual(User.objects.filter(user_type='student').count(), 1)
+
+
+class PromoteStudentsTests(TestCase):
+    def test_final_level_students_are_left_in_place_and_others_move_up(self):
+        from django.core.management import call_command
+        from .models import Faculty
+        fac = Faculty.objects.create(name='School of Diploma', programme_type='nd')
+        dept = Department.objects.create(faculty=fac, short_name='DPH', name='Diploma Public Health')
+        nd1 = Level.objects.get(name='ND1')
+        nd2 = Level.objects.get(name='ND2')
+        old = AcademicSession.objects.create(name='2025/2026', start_year=2025, end_year=2026, is_active=False,
+                                             start_date='2025-09-01', end_date='2026-08-31',
+                                             registration_deadline='2025-10-31')
+        new = AcademicSession.objects.create(name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+                                             start_date='2026-09-01', end_date='2027-08-31',
+                                             registration_deadline='2026-10-31')
+
+        def student(name, level):
+            u = User.objects.create_user(username=name, password='x', user_type='student', id_number=name)
+            p, _ = StudentProfile.objects.get_or_create(user=u)
+            p.faculty, p.department, p.current_level, p.current_session = fac, dept, level, old
+            p.programme_type, p.program, p.admission_year, p.gender = 'nd', 'BSc', '2024', 'M'
+            p.state_of_origin = p.local_government = ''
+            p.save()
+            return p
+        first, graduate = student('first', nd1), student('grad', nd2)
+        call_command('promote_students', session_name='2026/2027', stdout=__import__('io').StringIO())
+        first.refresh_from_db(); graduate.refresh_from_db()
+        self.assertEqual((first.current_level, first.current_session), (nd2, new))
+        self.assertEqual((graduate.current_level, graduate.current_session), (nd2, old))
