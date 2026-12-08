@@ -274,9 +274,11 @@ class Command(BaseCommand):
                     add('FLAG', name, '; '.join(problems), raw_id)
                     continue
                 year = '20' + new_id.split('/')[2][:2]
-                if (level_name == '300' and year == '2025') or (level_name == '100' and year == '2024'):
+                expected = (session.start_year - int(year) + 1) * 100   # e.g. 2026/2027 and 2024 intake -> 300
+                if level_name and int(level_name) != expected:
                     intake_mismatch += 1
-                    note = (note + ' ' if note else '') + f'CHECK: {year} intake typed as {level_name} level'
+                    note = (note + ' ' if note else '') + (
+                        f'CHECK: {year} intake typed as {level_name} level (would normally be {expected} in {session.name})')
                 cands.append({'r': r, 'name': name, 'raw_id': raw_id, 'id': new_id, 'dept': dept, 'level': level,
                               'year': year, 'email': email, 'note': note})
 
@@ -328,7 +330,7 @@ class Command(BaseCommand):
             if row['action'] in ('FLAG', 'REVIEW') or 'differed' in row['detail'] or 'form says' in row['detail']:
                 self.stdout.write(f"  {row['action']:6} {row['name']} | {row['form_id']} | {row['detail']}")
         self.stdout.write(f'\n{intake_mismatch} new students have an ID year that does not fit their typed level '
-                          f'(e.g. 2025 intake at 300 level). Imported as typed; marked CHECK in the report.')
+                          f'(could be direct entry). Imported as typed; marked CHECK in the report.')
         self.stdout.write(f'Full report: {opts["report"]}')
         self.stdout.write(self.style.SUCCESS('Done - students saved.') if commit else
                           self.style.WARNING('Preview only. Run again with --commit to save.'))
