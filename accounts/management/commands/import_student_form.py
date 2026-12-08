@@ -165,7 +165,13 @@ class Command(BaseCommand):
             key = email or name_key(r.get('Full Name'))
             people.setdefault(key, []).append(r)
 
-        existing_users = list(User.objects.filter(user_type='student').select_related('studentprofile__department'))
+        all_students = User.objects.filter(user_type='student')
+        existing_users = list(all_students.filter(studentprofile__isnull=False)
+                              .select_related('studentprofile__department'))
+        no_profile = all_students.filter(studentprofile__isnull=True).count()
+        if no_profile:
+            self.stdout.write(self.style.WARNING(
+                f'{no_profile} student account(s) have no student profile and are ignored for matching.'))
         by_id = {norm_id(u.id_number): u for u in existing_users if u.id_number}
         by_parts = {}
         for u in existing_users:

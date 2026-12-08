@@ -2252,6 +2252,13 @@ class ImportStudentFormTests(TestCase):
         return (f'12/7/2026 10:00:00,{name},{sid},Male,{email},Jalingo,08011112222,Degree,Faculty of Science,,'
                 f'{dept},,,,{level},,,,,{session}')
 
+    def test_student_account_without_a_profile_does_not_crash_the_import(self):
+        orphan = User.objects.create_user(username='orphan', password='x', user_type='student', id_number='LCE/CS/24U/0099')
+        StudentProfile.objects.filter(user=orphan).delete()
+        rep, out = self._run([self.row('Musa Bello', 'Lce/cs/25u/0033', 'm@x.com')], commit=True)
+        self.assertEqual([r['action'] for r in rep], ['NEW'])
+        self.assertIn('no student profile', out)
+
     def test_preview_saves_nothing(self):
         rep, _ = self._run([self.row('Musa Bello', 'Lce/cs/25u/0033', 'm@x.com')])
         self.assertEqual([r['action'] for r in rep], ['NEW'])
