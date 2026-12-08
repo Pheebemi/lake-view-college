@@ -2338,3 +2338,48 @@ class PromoteStudentsTests(TestCase):
         first.refresh_from_db(); graduate.refresh_from_db()
         self.assertEqual((first.current_level, first.current_session), (nd2, new))
         self.assertEqual((graduate.current_level, graduate.current_session), (nd2, old))
+
+
+class FixStudentDataTests(TestCase):
+    def _student(self, username, id_number, year):
+        from .models import Faculty
+        fac, _ = Faculty.objects.get_or_create(name='Faculty of Science', defaults={'programme_type': 'degree'})
+        dept, _ = Department.objects.get_or_create(faculty=fac, short_name='CSC', name='Computer Science')
+        lvl, _ = Level.objects.get_or_create(name='200', defaults={'display_name': '200 Level', 'order': 2, 'programme_type': 'degree'})
+        u = User.objects.create_user(username=username, password='x', user_type='student', id_number=id_number)
+        p, _ = StudentProfile.objects.get_or_create(user=u)
+        p.faculty, p.department, p.current_level = fac, dept, lvl
+        p.programme_type, p.program, p.admission_year, p.gender = 'degree', 'BSc', year, 'M'
+        p.state_of_origin = p.local_government = ''
+        p.save()
+        return u
+
+    def _run(self, commit):
+        import io
+        from django.core.management import call_command
+        call_command('fix_student_data', commit=commit, stdout=io.StringIO())
+
+    def test_preview_changes_nothing_and_commit_fixes_letter_o_and_year(self):
+        u = self._student('a', 'LCE/PU/24U/OO04', '2024')
+        v = self._student('b', 'LCE/CS/24U/0010', '2026')
+        self._run(False)
+        u.refresh_from_db(); v.refresh_from_db()
+        self.assertEqual(u.id_number, 'LCE/PU/24U/OO04')
+        self.assertEqual(v.studentprofile.admission_year, '2026')
+        self._run(True)
+        u.refresh_from_db(); v.refresh_from_db()
+        self.assertEqual(u.id_number, 'LCE/PU/24U/0004')
+        self.assertEqual(v.studentprofile.admission_year, '2024')
+
+    def test_letter_o_fix_is_skipped_when_corrected_id_is_taken(self):
+        self._student('a', 'LCE/PU/24U/OO04', '2024')
+        self._student('b', 'lce/pu/24u/0004', '2024')
+        self._run(True)
+        self.assertTrue(User.objects.filter(id_number='LCE/PU/24U/OO04').exists())
+
+    def test_passwords_ids_case_and_other_students_are_untouched(self):
+        u = self._student('a', 'lce/pu/24u/0001', '2024')
+        pw = u.password
+        self._run(True)
+        u.refresh_from_db()
+        self.assertEqual((u.id_number, u.password), ('lce/pu/24u/0001', pw))
