@@ -241,7 +241,7 @@
         </thead>
         <tbody>
             <tr>
-                <td>{{ payment.get_payment_type_display }} - {{ payment.get_semester_display }}</td>
+                <td>{% if payment.payment_type == 'other' %}{{ payment.display_name }} - {{ payment.session }}{% else %}{{ payment.get_payment_type_display }} - {{ payment.get_semester_display }}{% endif %}</td>
                 <td>NGN {{ payment.amount|floatformat:2 }}</td>
             </tr>
             <tr class="total-row">

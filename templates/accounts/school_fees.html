@@ -98,30 +98,45 @@
             </div>
             {% endif %}
 
-            {% if other_fees %}
-            <!-- Other Fees -->
-            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+            {% if other_fee_rows %}
+            <!-- Other Fees: each one is paid on its own and gets its own receipt -->
+            <div id="other-fees" class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
                 <div class="bg-gray-50 px-6 py-4 border-b border-gray-200">
                     <h2 class="text-lg font-semibold text-gray-800 flex items-center">
                         Other Fees &mdash; {{ current_session }}
                     </h2>
-                    <p class="text-xs text-gray-500 mt-1">Other fees set by the bursar's office for you, besides school fees.</p>
+                    <p class="text-xs text-gray-500 mt-1">These are separate from your school fees. Pay them one at a time; each payment gets its own receipt.</p>
                 </div>
                 <div class="divide-y divide-gray-100">
-                    {% for fee in other_fees %}
-                    <div class="px-6 py-3 flex items-center justify-between gap-3">
+                    {% for row in other_fee_rows %}
+                    <div class="px-6 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
                         <div>
-                            <p class="text-sm font-medium text-gray-900">{{ fee.name }}</p>
-                            <p class="text-xs {% if fee.is_compulsory %}text-amber-700{% else %}text-gray-500{% endif %}">{% if fee.is_compulsory %}Compulsory{% else %}Optional{% endif %}</p>
+                            <p class="text-sm font-medium text-gray-900">{{ row.fee.name }}</p>
+                            <p class="text-xs {% if row.fee.is_compulsory %}text-amber-700{% else %}text-gray-500{% endif %}">
+                                {% if row.fee.is_compulsory %}Compulsory{% else %}Optional{% endif %}{% if row.payment %} &bull; Paid {{ row.payment.verified_at|default:row.payment.payment_date|date:"d M Y" }}{% endif %}
+                            </p>
                         </div>
-                        <p class="text-sm font-semibold text-gray-900 whitespace-nowrap">&#8358;{{ fee.amount|floatformat:2 }}</p>
+                        <div class="flex items-center gap-3">
+                            <p class="text-sm font-semibold text-gray-900 whitespace-nowrap">&#8358;{{ row.fee.amount|floatformat:2 }}</p>
+                            {% if row.payment %}
+                            <span class="inline-flex px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800">Paid</span>
+                            <a href="{% url 'accounts:payment_receipt' row.payment.id %}" class="text-sm font-medium text-emerald-600 hover:text-emerald-800">Receipt</a>
+                            {% else %}
+                            <button type="button" onclick="payOtherFee({{ row.fee.id }}, this)"
+                                    class="px-4 py-1.5 text-sm font-semibold text-white bg-emerald-600 rounded-lg hover:bg-emerald-700 transition">Pay</button>
+                            {% endif %}
+                        </div>
                     </div>
                     {% endfor %}
                 </div>
                 {% if other_fees_total %}
                 <div class="bg-gray-50 px-6 py-3 flex items-center justify-between border-t border-gray-200">
-                    <p class="text-sm font-semibold text-gray-700">Total compulsory</p>
+                    <p class="text-sm font-semibold text-gray-700">Compulsory total</p>
                     <p class="text-sm font-bold text-gray-900">&#8358;{{ other_fees_total|floatformat:2 }}</p>
+                </div>
+                <div class="bg-gray-50 px-6 py-3 flex items-center justify-between border-t border-gray-100">
+                    <p class="text-sm font-semibold text-gray-700">Compulsory still to pay</p>
+                    <p class="text-sm font-bold {% if other_fees_outstanding %}text-amber-700{% else %}text-emerald-700{% endif %}">&#8358;{{ other_fees_outstanding|floatformat:2 }}</p>
                 </div>
                 {% endif %}
             </div>
@@ -140,6 +155,7 @@
                         <thead class="bg-gray-50">
                             <tr>
                                 <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Reference</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">For</th>
                                 <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Amount</th>
                                 <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Session</th>
                                 <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
@@ -152,6 +168,9 @@
                             <tr class="hover:bg-gray-50 transition">
                                 <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
                                     {{ payment.reference }}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">
+                                    {{ payment.display_name }}
                                 </td>
                                 <td class="px-6 py-4 whitespace-nowrap text-sm font-semibold text-gray-700">
                                     ₦{{ payment.amount|floatformat:2 }}
@@ -184,7 +203,7 @@
                             </tr>
                             {% empty %}
                             <tr>
-                                <td colspan="6" class="px-6 py-12 text-center">
+                                <td colspan="7" class="px-6 py-12 text-center">
                                     <div class="flex flex-col items-center text-gray-500">
                                         <svg class="w-12 h-12 text-gray-300 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"></path></svg>
                                         <p class="font-medium">No payment records yet</p>
@@ -225,6 +244,33 @@ function initializePayment() {
             window.location.href = data.data.authorization_url;
         } else {
             alert('Payment initialization failed: ' + (data.error || 'Please try again.'));
+            btn.innerHTML = originalHtml;
+            btn.disabled = false;
+        }
+    })
+    .catch(err => {
+        console.error(err);
+        alert('An error occurred. Please try again.');
+        btn.innerHTML = originalHtml;
+        btn.disabled = false;
+    });
+}
+
+function payOtherFee(feeId, btn) {
+    const originalHtml = btn.innerHTML;
+    btn.innerHTML = 'Please wait...';
+    btn.disabled = true;
+    fetch("{% url 'accounts:initiate_other_fee_payment' %}", {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRFToken': '{{ csrf_token }}' },
+        body: JSON.stringify({ fee_id: feeId })
+    })
+    .then(response => response.json())
+    .then(data => {
+        if (data.status && data.data && data.data.authorization_url) {
+            window.location.href = data.data.authorization_url;
+        } else {
+            alert('Could not start the payment: ' + (data.error || 'Please try again.'));
             btn.innerHTML = originalHtml;
             btn.disabled = false;
         }

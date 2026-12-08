@@ -3,7 +3,7 @@ from django.urls import reverse
 from django.db.models import Q
 from .models import (User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department,
     PaymentTransaction, AcademicSession, Level, Result, SemesterGPA, ResultAccessCode, normalize_result_code,
-    OtherFee)
+    OtherFee, FeeStructure)
 from django.contrib.auth import login, authenticate, logout, update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -12,6 +12,7 @@ from django.core.exceptions import ValidationError
 from .state import NIGERIA_STATES_AND_LGAS
 from django_ratelimit.decorators import ratelimit
 import json
+import secrets
 import requests
 from django.conf import settings
 from django.utils import timezone
@@ -481,6 +482,7 @@ def school_fees(request):
         # Check if student has paid for current session and semester
         current_payment = PaymentTransaction.objects.filter(
             student=student,
+            payment_type='school_fees',
             session=current_session.name,
             semester=student.current_semester,
             status='success'
@@ -500,6 +502,12 @@ def school_fees(request):
             messages.warning(request, f"No fee structure found for {student.current_level.display_name} in {current_session.name}. Please contact the administrator.")
         
         other_fees = list(OtherFee.for_student(student, current_session))
+        paid_by_fee = {}
+        for payment in PaymentTransaction.objects.filter(
+            student=student, other_fee__in=other_fees, status='success',
+        ).order_by('payment_date'):
+            paid_by_fee.setdefault(payment.other_fee_id, payment)
+        other_fee_rows = [{'fee': fee, 'payment': paid_by_fee.get(fee.id)} for fee in other_fees]
         context = {
             'student': student,
             'current_session': current_session.name,
@@ -507,6 +515,8 @@ def school_fees(request):
             'current_fees': current_fees,
             'other_fees': other_fees,
             'other_fees_total': sum(f.amount for f in other_fees if f.is_compulsory),
+            'other_fee_rows': other_fee_rows,
+            'other_fees_outstanding': sum(r['fee'].amount for r in other_fee_rows if r['fee'].is_compulsory and not r['payment']),
             'has_paid': bool(current_payment),
             'payments': payments,
         }
@@ -516,105 +526,149 @@ def school_fees(request):
         messages.error(request, "Student profile not found.")
         return redirect('dashboard:student_dashboard')
 
+def _current_session():
+    return AcademicSession.objects.filter(is_active=True).first()
+
+
+def _paystack_initialize(request, student, reference, amount, metadata):
+    """Start a Paystack payment. Returns (response_dict, error_message)."""
+    from decimal import Decimal
+    try:
+        response = requests.post(
+            "https://api.paystack.co/transaction/initialize",
+            headers={"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}", "Content-Type": "application/json"},
+            json={
+                "email": student.user.email,
+                "amount": int(Decimal(amount) * 100),  # kobo
+                "reference": reference,
+                "callback_url": request.build_absolute_uri(reverse('accounts:verify_payment', args=[reference])),
+                "metadata": metadata,
+            },
+            timeout=20,
+        )
+        data = response.json()
+    except (requests.RequestException, ValueError):
+        return None, 'Could not reach the payment service. Please try again.'
+    if not data.get('status'):
+        return None, 'Payment initialization failed'
+    return data, None
+
+
 @login_required
 @require_http_methods(["POST"])
 def initiate_payment(request):
-    """Initialize payment with Paystack"""
+    """Start the school fees payment. The amount comes from the fee structure, never from the browser."""
     try:
         student = request.user.studentprofile
-        data = json.loads(request.body)
-        amount = data.get('amount')
-        
-        if not amount:
-            return JsonResponse({'error': 'Amount is required'}, status=400)
-        
-        # Get current active session
-        current_session = AcademicSession.objects.filter(is_active=True).first()
-        if not current_session:
-            current_session = AcademicSession.objects.filter(name="2023/2024").first()
-        session_name = current_session.name if current_session else "2023/2024"
+    except StudentProfile.DoesNotExist:
+        return JsonResponse({'error': 'Student profile not found.'}, status=400)
+    if not student.user.email:
+        return JsonResponse({'error': 'Add your email address in your profile before paying online.'}, status=400)
 
-        # Generate unique reference (use student.id instead of matriculation_number to avoid special characters like /)
-        reference = f"SF-{student.id}-{int(timezone.now().timestamp())}"
+    session = _current_session()
+    if not session:
+        return JsonResponse({'error': 'No active academic session. Please contact the administrator.'}, status=400)
+    fee = FeeStructure.objects.filter(
+        academic_session=session, department=student.department, level=student.current_level,
+    ).first()
+    if not fee:
+        return JsonResponse({'error': 'No school fee has been set for your level yet.'}, status=400)
 
-        # Initialize payment with Paystack
-        url = "https://api.paystack.co/transaction/initialize"
-        headers = {
-            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}",
-            "Content-Type": "application/json"
-        }
-        data = {
-            "email": student.user.email,
-            "amount": float(amount) * 100,  # Convert to kobo
-            "reference": reference,
-            "callback_url": request.build_absolute_uri(
-                reverse('accounts:verify_payment', args=[reference])
-            ),
-                "metadata": {
-                    "student_id": student.id,
-                    "payment_type": "school_fees",
-                    "session": session_name,
-                    "semester": student.current_semester
-                }
-        }
+    reference = f"SF-{student.id}-{int(timezone.now().timestamp())}-{secrets.token_hex(3)}"
+    response_data, error = _paystack_initialize(request, student, reference, fee.amount, {
+        "student_id": student.id, "payment_type": "school_fees",
+        "session": session.name, "semester": student.current_semester,
+    })
+    if error:
+        return JsonResponse({'error': error}, status=400)
+    PaymentTransaction.objects.create(
+        student=student, payment_type='school_fees', amount=fee.amount, reference=reference,
+        session=session.name, semester=student.current_semester, description='School Fees',
+    )
+    return JsonResponse(response_data)
 
-        response = requests.post(url, headers=headers, json=data)
-        response_data = response.json()
 
-        if response_data['status']:
-            # Create payment transaction record
-            PaymentTransaction.objects.create(
-                student=student,
-                payment_type='school_fees',
-                amount=amount,
-                reference=reference,
-                session=session_name,
-                semester=student.current_semester
-            )
-            return JsonResponse(response_data)
-        else:
-            return JsonResponse({'error': 'Payment initialization failed'}, status=400)
-            
-    except Exception as e:
-        return JsonResponse({'error': str(e)}, status=400)
+@login_required
+@require_http_methods(["POST"])
+def initiate_other_fee_payment(request):
+    """Start the payment of ONE other fee. Each fee is paid and receipted on its own."""
+    try:
+        student = request.user.studentprofile
+        fee_id = json.loads(request.body or b'{}').get('fee_id')
+    except StudentProfile.DoesNotExist:
+        return JsonResponse({'error': 'Student profile not found.'}, status=400)
+    except (ValueError, AttributeError):
+        return JsonResponse({'error': 'Invalid request.'}, status=400)
+    if not student.user.email:
+        return JsonResponse({'error': 'Add your email address in your profile before paying online.'}, status=400)
+
+    session = _current_session()
+    fee = OtherFee.for_student(student, session).filter(id=fee_id).first() if session and str(fee_id).isdigit() else None
+    if not fee:
+        return JsonResponse({'error': 'That fee is not one of yours for this session.'}, status=404)
+    if PaymentTransaction.objects.filter(student=student, other_fee=fee, status='success').exists():
+        return JsonResponse({'error': 'You have already paid this fee.'}, status=400)
+
+    reference = f"OF-{student.id}-{fee.id}-{int(timezone.now().timestamp())}-{secrets.token_hex(3)}"
+    response_data, error = _paystack_initialize(request, student, reference, fee.amount, {
+        "student_id": student.id, "payment_type": "other", "fee_id": fee.id, "fee": fee.name,
+        "session": session.name, "semester": student.current_semester,
+    })
+    if error:
+        return JsonResponse({'error': error}, status=400)
+    PaymentTransaction.objects.create(
+        student=student, payment_type='other', amount=fee.amount, reference=reference,
+        session=session.name, semester=student.current_semester, other_fee=fee, description=fee.name,
+    )
+    return JsonResponse(response_data)
+
 
 @login_required
 @csrf_exempt
 def verify_payment(request, reference):
-    """Verify payment with Paystack"""
+    """Confirm a payment with Paystack, including that the amount paid is the amount owed."""
     try:
-        # Verify payment with Paystack
-        url = f"https://api.paystack.co/transaction/verify/{reference}"
-        headers = {
-            "Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"
-        }
-        response = requests.get(url, headers=headers)
-        response_data = response.json()
-
-        # Get payment transaction — scoped to the requesting student to prevent IDOR
+        # Scoped to the requesting student to prevent IDOR
         transaction = PaymentTransaction.objects.get(reference=reference, student__user=request.user)
-        
-        if response_data['status'] and response_data['data']['status'] == 'success':
-            # Update transaction
-            transaction.status = 'success'
-            transaction.paystack_reference = response_data['data']['reference']
-            transaction.verified_at = timezone.now()
-            transaction.save()
-            
-            messages.success(request, "Payment verified successfully!")
-        else:
-            transaction.status = 'failed'
-            transaction.save()
-            messages.error(request, "Payment verification failed!")
-        
-        return redirect('accounts:school_fees')
-        
     except PaymentTransaction.DoesNotExist:
         messages.error(request, "Payment transaction not found!")
         return redirect('accounts:school_fees')
-    except Exception as e:
-        messages.error(request, f"An error occurred: {str(e)}")
+
+    if transaction.status == 'success':
+        messages.info(request, "This payment was already confirmed.")
         return redirect('accounts:school_fees')
+
+    try:
+        response = requests.get(
+            f"https://api.paystack.co/transaction/verify/{reference}",
+            headers={"Authorization": f"Bearer {settings.PAYSTACK_SECRET_KEY}"}, timeout=20,
+        )
+        response_data = response.json()
+    except (requests.RequestException, ValueError):
+        messages.error(request, "Could not reach the payment service to confirm. Your payment is safe: please refresh this page in a minute.")
+        return redirect('accounts:school_fees')
+
+    paid = response_data.get('status') and response_data.get('data', {}).get('status') == 'success'
+    if paid:
+        from decimal import Decimal
+        paid_kobo = response_data['data'].get('amount')
+        if paid_kobo is None or int(paid_kobo) != int(transaction.amount * Decimal(100)):
+            transaction.status = 'failed'
+            transaction.save(update_fields=['status'])
+            messages.error(request, "The amount paid does not match the fee, so it was not accepted. Please contact the bursar with your reference: " + reference)
+            return redirect('accounts:school_fees')
+        transaction.status = 'success'
+        transaction.paystack_reference = response_data['data'].get('reference', reference)
+        transaction.verified_at = timezone.now()
+        transaction.save(update_fields=['status', 'paystack_reference', 'verified_at'])
+        messages.success(request, f"Payment received: {transaction.display_name}. Your receipt is ready.")
+    else:
+        transaction.status = 'failed'
+        transaction.save(update_fields=['status'])
+        messages.error(request, "Payment verification failed!")
+    return redirect('accounts:school_fees')
+
+
 @login_required
 def student_attendance(request):
     student = request.user

@@ -1,4 +1,5 @@
 import datetime
+import json
 from decimal import Decimal
 
 from django.db import connection
@@ -9,7 +10,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import (
-    AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, ExamOfficerProfile, Faculty, Level, Result,
+    AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, PaymentTransaction, ExamOfficerProfile, Faculty, Level, Result,
     ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
@@ -1932,3 +1933,261 @@ class StudentSeesOtherFeesTests(TestCase):
     def test_renders_with_debug_off(self):
         self.client.force_login(self.nd.user)
         self.assertContains(self.client.get(self.url), 'ND Only')
+
+
+class FeePaymentTests(TestCase):
+    """School fees and each other fee are paid separately, each with its own receipt."""
+    pay_school = reverse('accounts:initiate_payment')
+    pay_other = reverse('accounts:initiate_other_fee_payment')
+    fees_page = reverse('accounts:school_fees')
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import OtherFee, FeeStructure
+        cls.s1 = make_session('2026/2027', 2026, active=True)
+        cls.edu = Faculty.objects.create(name='Faculty of Education', short_name='FOE', programme_type='degree')
+        cls.nd_fac = Faculty.objects.create(name='Diploma Studies', short_name='DS', programme_type='nd')
+        cls.bed = Department.objects.create(faculty=cls.edu, name='Biology Education', short_name='BED')
+        cls.dph = Department.objects.create(faculty=cls.nd_fac, name='Diploma Public Health', short_name='DPH')
+        cls.l200 = Level.objects.create(name='200', display_name='200 Level', order=102, programme_type='degree')
+        cls.nd1 = Level.objects.get(name='ND1')
+        cls.student = cls.make('LCE/DEG/BED/25/0001', 'ada@example.com', 'degree', cls.edu, cls.bed, cls.l200)
+        cls.other_student = cls.make('LCE/DEG/BED/25/0002', 'bola@example.com', 'degree', cls.edu, cls.bed, cls.l200)
+        cls.no_email = cls.make('LCE/DEG/BED/25/0003', '', 'degree', cls.edu, cls.bed, cls.l200)
+        cls.nd_student = cls.make('LCE/ND/DPH/25/0001', 'nd@example.com', 'nd', cls.nd_fac, cls.dph, cls.nd1)
+        FeeStructure.objects.create(academic_session=cls.s1, department=cls.bed, level=cls.l200, amount=Decimal('60000'))
+        cls.handbook = OtherFee.objects.create(name='Students Handbook', amount=Decimal('3000'), academic_session=cls.s1)
+        cls.ego = OtherFee.objects.create(name='Ego Exam Fee', amount=Decimal('7500.50'), academic_session=cls.s1, programme_type='degree')
+        cls.optional = OtherFee.objects.create(name='Sports Fee', amount=Decimal('1000'), academic_session=cls.s1, is_compulsory=False)
+        cls.nd_only = OtherFee.objects.create(name='ND Lab Fee', amount=Decimal('2000'), academic_session=cls.s1, programme_type='nd')
+
+    @classmethod
+    def make(cls, sid, email, programme_type, faculty, dept, level):
+        u = User.objects.create_user(username=sid, id_number=sid, password='x', user_type='student', first_name='Ada', last_name='Eze',
+                                     email=email, is_verified=True)
+        StudentProfile.objects.update_or_create(user=u, defaults=dict(
+            programme_type=programme_type, gender='F', faculty=faculty, department=dept, program=programme_type,
+            admission_year='2026', current_level=level, current_session=cls.s1, state_of_origin='Taraba', local_government='Jalingo'))
+        return StudentProfile.objects.get(user=u)
+
+    def setUp(self):
+        self.client.force_login(self.student.user)
+
+    def paystack(self, **verify):
+        """Stand-in for Paystack: init always succeeds, verify returns what the test says."""
+        from unittest import mock
+        post = mock.patch('accounts.views.requests.post')
+        get = mock.patch('accounts.views.requests.get')
+        post_m, get_m = post.start(), get.start()
+        self.addCleanup(post.stop); self.addCleanup(get.stop)
+        post_m.return_value.json.return_value = {'status': True, 'data': {'authorization_url': 'https://paystack.test/pay'}}
+        payload = {'status': True, 'data': {'status': 'success', 'reference': 'x', 'amount': 0, 'currency': 'NGN'}}
+        payload['data'].update(verify)
+        get_m.return_value.json.return_value = payload
+        return post_m, get_m
+
+    def start_other(self, fee):
+        return self.client.post(self.pay_other, json.dumps({'fee_id': fee.id}), content_type='application/json')
+
+    def pay(self, reference, kobo):
+        _, get_m = self.paystack(amount=kobo, reference=reference)
+        return self.client.get(reverse('accounts:verify_payment', args=[reference]), follow=True)
+
+    # --- school fees: server decides the amount ---
+
+    def test_school_fee_amount_comes_from_the_fee_structure_not_the_browser(self):
+        post_m, _ = self.paystack()
+        response = self.client.post(self.pay_school, json.dumps({'amount': '1'}), content_type='application/json')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(post_m.call_args.kwargs['json']['amount'], 6000000)
+        tx = PaymentTransaction.objects.get()
+        self.assertEqual((tx.payment_type, tx.amount, tx.status, tx.other_fee), ('school_fees', Decimal('60000.00'), 'pending', None))
+
+    def test_school_fee_needs_a_fee_and_an_email(self):
+        post_m, _ = self.paystack()
+        self.client.force_login(self.nd_student.user)                       # no school fee set for ND 1
+        self.assertContains(self.client.post(self.pay_school, '{}', content_type='application/json'), 'No school fee', status_code=400)
+        self.client.force_login(self.no_email.user)
+        self.assertContains(self.client.post(self.pay_school, '{}', content_type='application/json'), 'Add your email', status_code=400)
+        self.assertFalse(PaymentTransaction.objects.exists())
+        post_m.assert_not_called()
+
+    def test_paystack_down_does_not_create_a_payment(self):
+        import requests
+        post_m, _ = self.paystack()
+        post_m.side_effect = requests.ConnectionError()
+        response = self.client.post(self.pay_school, '{}', content_type='application/json')
+        self.assertContains(response, 'Could not reach the payment service', status_code=400)
+        self.assertFalse(PaymentTransaction.objects.exists())
+
+    # --- other fees: one at a time ---
+
+    def test_other_fee_payment_is_started_for_that_fee_only(self):
+        post_m, _ = self.paystack()
+        self.assertEqual(self.start_other(self.ego).status_code, 200)
+        self.assertEqual(post_m.call_args.kwargs['json']['amount'], 750050)
+        tx = PaymentTransaction.objects.get()
+        self.assertEqual((tx.payment_type, tx.amount, tx.description, tx.other_fee, tx.status, tx.session),
+                         ('other', Decimal('7500.50'), 'Ego Exam Fee', self.ego, 'pending', '2026/2027'))
+        self.assertTrue(tx.reference.startswith('OF-'))
+
+    def test_a_fee_that_is_not_theirs_cannot_be_paid(self):
+        post_m, _ = self.paystack()
+        for fee_id in [self.nd_only.id, 99999, 'abc', None]:
+            with self.subTest(fee=fee_id):
+                response = self.client.post(self.pay_other, json.dumps({'fee_id': fee_id}), content_type='application/json')
+                self.assertEqual(response.status_code, 404)
+        self.assertEqual(self.client.post(self.pay_other, 'not json', content_type='application/json').status_code, 400)
+        self.assertEqual(self.client.get(self.pay_other).status_code, 405)
+        self.assertFalse(PaymentTransaction.objects.exists())
+        post_m.assert_not_called()
+
+    def test_next_session_fee_cannot_be_paid_yet(self):
+        from .models import OtherFee
+        future = OtherFee.objects.create(name='Later', amount=5, academic_session=make_session('2027/2028', 2027))
+        self.paystack()
+        self.assertEqual(self.start_other(future).status_code, 404)
+
+    def test_paid_fee_cannot_be_paid_twice_but_other_fees_still_can(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        self.pay(PaymentTransaction.objects.get().reference, 300000)
+        post_m, _ = self.paystack()
+        self.assertContains(self.start_other(self.handbook), 'already paid', status_code=400)
+        self.assertEqual(self.start_other(self.ego).status_code, 200)
+        self.assertEqual(PaymentTransaction.objects.filter(status='pending').count(), 1)
+
+    def test_a_failed_attempt_can_be_retried(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        ref = PaymentTransaction.objects.get().reference
+        self.paystack(status='abandoned')
+        self.client.get(reverse('accounts:verify_payment', args=[ref]))
+        self.assertEqual(PaymentTransaction.objects.get().status, 'failed')
+        self.assertEqual(self.start_other(self.handbook).status_code, 200)
+
+    # --- verification ---
+
+    def test_paying_each_fee_gives_each_its_own_receipt(self):
+        self.paystack()
+        paid = {}
+        for fee, kobo in [(self.handbook, 300000), (self.ego, 750050)]:
+            self.start_other(fee)
+            ref = PaymentTransaction.objects.get(other_fee=fee).reference
+            response = self.pay(ref, kobo)
+            self.assertContains(response, f'Payment received: {fee.name}')
+            paid[fee.name] = PaymentTransaction.objects.get(other_fee=fee)
+        self.assertEqual({t.status for t in paid.values()}, {'success'})
+        for name, tx in paid.items():
+            receipt = self.client.get(reverse('accounts:payment_receipt', args=[tx.id]))
+            self.assertContains(receipt, name)
+            self.assertContains(receipt, f'NGN {tx.amount:.2f}')
+            self.assertContains(receipt, '2026/2027')
+        self.assertNotEqual(paid['Students Handbook'].id, paid['Ego Exam Fee'].id)
+
+    def test_wrong_amount_is_not_accepted(self):
+        self.paystack()
+        self.start_other(self.ego)
+        ref = PaymentTransaction.objects.get().reference
+        response = self.pay(ref, 100)                                        # paid N1 instead of N7,500.50
+        self.assertContains(response, 'does not match the fee')
+        self.assertEqual(PaymentTransaction.objects.get().status, 'failed')
+        self.assertFalse(PaymentTransaction.objects.filter(status='success').exists())
+
+    def test_confirmed_payment_is_not_flipped_by_a_later_visit(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        ref = PaymentTransaction.objects.get().reference
+        self.pay(ref, 300000)
+        self.paystack(status='failed')
+        self.client.get(reverse('accounts:verify_payment', args=[ref]))
+        self.assertEqual(PaymentTransaction.objects.get().status, 'success')
+
+    def test_students_cannot_confirm_each_others_payments(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        ref = PaymentTransaction.objects.get().reference
+        self.client.force_login(self.other_student.user)
+        self.pay(ref, 300000)
+        self.assertEqual(PaymentTransaction.objects.get().status, 'pending')
+
+    # --- the two kinds stay separate ---
+
+    def test_paying_an_other_fee_does_not_mark_school_fees_paid(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        self.pay(PaymentTransaction.objects.get().reference, 300000)
+        response = self.client.get(self.fees_page)
+        self.assertFalse(response.context['has_paid'])
+        self.assertContains(response, 'Pay Now with Paystack')
+
+    def test_paying_school_fees_does_not_mark_other_fees_paid(self):
+        self.paystack()
+        self.client.post(self.pay_school, '{}', content_type='application/json')
+        self.pay(PaymentTransaction.objects.get().reference, 6000000)
+        response = self.client.get(self.fees_page)
+        self.assertTrue(response.context['has_paid'])
+        self.assertTrue(all(row['payment'] is None for row in response.context['other_fee_rows']))
+
+    def test_page_shows_pay_buttons_then_paid_with_receipt(self):
+        self.paystack()
+        response = self.client.get(self.fees_page)
+        self.assertEqual(response.content.decode().count('onclick="payOtherFee('), 3)
+        self.assertEqual(response.context['other_fees_outstanding'], Decimal('3000') + Decimal('7500.50'))
+        self.start_other(self.handbook)
+        self.pay(PaymentTransaction.objects.get().reference, 300000)
+        page = self.client.get(self.fees_page)
+        tx = PaymentTransaction.objects.get()
+        self.assertContains(page, reverse('accounts:payment_receipt', args=[tx.id]))
+        self.assertEqual(page.content.decode().count('onclick="payOtherFee('), 2)
+        self.assertEqual(page.context['other_fees_outstanding'], Decimal('7500.50'))
+        self.assertContains(page, 'Students Handbook')
+
+    def test_receipt_survives_the_bursar_removing_the_fee_and_is_private(self):
+        self.paystack()
+        self.start_other(self.ego)
+        self.pay(PaymentTransaction.objects.get().reference, 750050)
+        tx = PaymentTransaction.objects.get()
+        self.ego.delete()
+        tx.refresh_from_db()
+        self.assertIsNone(tx.other_fee)
+        self.assertContains(self.client.get(reverse('accounts:payment_receipt', args=[tx.id])), 'Ego Exam Fee')
+        self.client.force_login(self.other_student.user)
+        self.assertEqual(self.client.get(reverse('accounts:payment_receipt', args=[tx.id])).status_code, 302)
+
+    def test_pending_payment_has_no_receipt(self):
+        self.paystack()
+        self.start_other(self.handbook)
+        tx = PaymentTransaction.objects.get()
+        self.assertEqual(self.client.get(reverse('accounts:payment_receipt', args=[tx.id])).status_code, 302)
+
+    def test_bursar_sees_which_fee_was_paid(self):
+        from .models import BursarProfile
+        self.paystack()
+        self.start_other(self.ego)
+        self.pay(PaymentTransaction.objects.get().reference, 750050)
+        bursar = User.objects.create_user(username='bursar', password='x', user_type='bursar', is_verified=True)
+        BursarProfile.objects.create(user=bursar, staff_id='BUR-9')
+        self.client.force_login(bursar)
+        self.assertContains(self.client.get(reverse('accounts:bursar_payments')), 'Ego Exam Fee')
+        self.assertContains(self.client.get(reverse('accounts:bursar_dashboard')), 'Ego Exam Fee')
+
+    def test_query_count_does_not_grow_with_fees(self):
+        from .models import OtherFee
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.fees_page)
+        for i in range(12):
+            fee = OtherFee.objects.create(name=f'Extra {i}', amount=10, academic_session=self.s1)
+            if i % 2:
+                PaymentTransaction.objects.create(student=self.student, payment_type='other', amount=10, reference=f'R{i}',
+                                                  session='2026/2027', semester='first', status='success', other_fee=fee)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.fees_page)
+        self.assertEqual(len(response.context['other_fee_rows']), 15)
+        self.assertLessEqual(len(many) - len(few), 1)
+
+    @override_settings(DEBUG=False)
+    def test_page_renders_with_debug_off(self):
+        self.assertContains(self.client.get(self.fees_page), 'Other Fees')

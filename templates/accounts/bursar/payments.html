@@ -97,7 +97,7 @@
                                     <p class="text-sm font-medium text-gray-900">{{ payment.student.user.get_full_name }}</p>
                                     <p class="text-xs text-gray-500">{{ payment.student.user.id_number }}</p>
                                 </td>
-                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{{ payment.get_payment_type_display }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{{ payment.get_payment_type_display }}{% if payment.description and payment.payment_type == 'other' %}<div class="text-xs text-gray-500">{{ payment.description }}</div>{% endif %}</td>
                                 <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-600">{{ payment.session }}</td>
                                 <td class="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-gray-900">₦{{ payment.amount|floatformat:2 }}</td>
                                 <td class="px-6 py-4 whitespace-nowrap text-xs text-gray-500 font-mono">{{ payment.reference }}</td>
