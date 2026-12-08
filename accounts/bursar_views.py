@@ -19,8 +19,21 @@ from .utils import resolve_login_username
 from core.models import ScreeningPayment
 
 
+def _ensure_profile(user):
+    """A bursar made in the admin has no profile yet; create one so the pages work."""
+    if BursarProfile.objects.filter(user=user).exists():
+        return
+    staff_id = (user.username or str(user.pk))[:20]
+    if BursarProfile.objects.filter(staff_id=staff_id).exists():
+        staff_id = f"BUR{user.pk}"[:20]
+    BursarProfile.objects.get_or_create(user=user, defaults={'staff_id': staff_id})
+
+
 def is_bursar(user):
-    return user.is_authenticated and user.user_type == 'bursar'
+    if not (user.is_authenticated and user.user_type == 'bursar'):
+        return False
+    _ensure_profile(user)
+    return True
 
 
 def _parse_amount(raw):

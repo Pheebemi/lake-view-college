@@ -11,7 +11,7 @@ from django.utils import timezone
 
 from .models import (
     AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, PaymentTransaction, ExamOfficerProfile, Faculty, Level, Result,
-    ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
+    BursarProfile, ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
 )
 from .result_utils import recalculate_gpas
 
@@ -2191,3 +2191,19 @@ class FeePaymentTests(TestCase):
     @override_settings(DEBUG=False)
     def test_page_renders_with_debug_off(self):
         self.assertContains(self.client.get(self.fees_page), 'Other Fees')
+
+
+class BursarWithoutProfileTests(TestCase):
+    def test_admin_made_bursar_gets_a_profile_and_dashboard_works(self):
+        user = User.objects.create_user(username='bursar', password='x', user_type='bursar')
+        self.assertFalse(BursarProfile.objects.filter(user=user).exists())
+        self.client.force_login(user)
+        for url in ['/accounts/bursar/dashboard/', '/accounts/bursar/payments/', '/accounts/bursar/other-fees/']:
+            self.assertEqual(self.client.get(url).status_code, 200, url)
+        self.assertEqual(BursarProfile.objects.get(user=user).staff_id, 'bursar')
+
+    def test_non_bursar_is_still_refused(self):
+        user = User.objects.create_user(username='stu', password='x', user_type='student')
+        self.client.force_login(user)
+        self.assertNotEqual(self.client.get('/accounts/bursar/dashboard/').status_code, 200)
+        self.assertFalse(BursarProfile.objects.filter(user=user).exists())

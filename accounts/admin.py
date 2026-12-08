@@ -10,7 +10,7 @@ from django.urls import path, reverse
 from .models import (User, StaffProfile, StudentProfile, AcademicRecord, PaymentTransaction,
     Faculty, Department, Course, CourseOffering, CourseRegistration, Enrollment,
     Verification, AcademicSession, Level, FeeStructure,
-    ExamOfficerProfile, Result, SemesterGPA, ResultAccessCode, OtherFee)
+    ExamOfficerProfile, Result, SemesterGPA, ResultAccessCode, OtherFee, BursarProfile)
 
 # Each password hash takes a fraction of a second; hashing a few hundred in one
 # request would exceed the host's request timeout, so ID-number resets run in batches.
@@ -351,3 +351,9 @@ class OtherFeeAdmin(admin.ModelAdmin):
     list_display = ('name', 'academic_session', 'amount', 'programme_type', 'department', 'level', 'is_compulsory')
     list_filter = ('academic_session', 'programme_type', 'is_compulsory')
     search_fields = ('name',)
+
+
+@admin.register(BursarProfile)
+class BursarProfileAdmin(admin.ModelAdmin):
+    list_display = ('user', 'staff_id', 'is_active', 'date_assigned')
+    search_fields = ('staff_id', 'user__username', 'user__first_name', 'user__last_name')
