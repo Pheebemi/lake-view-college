@@ -2377,9 +2377,51 @@ class FixStudentDataTests(TestCase):
         self._run(True)
         self.assertTrue(User.objects.filter(id_number='LCE/PU/24U/OO04').exists())
 
-    def test_passwords_ids_case_and_other_students_are_untouched(self):
+    def test_lower_case_ids_become_upper_case_and_chosen_password_is_kept(self):
         u = self._student('a', 'lce/pu/24u/0001', '2024')
-        pw = u.password
+        u.set_password('chosen-by-student'); u.save()
+        v = self._student('b', 'lce/pu/24u/0002', '2024')
+        v.set_password('lce/pu/24u/0002'); v.save()
         self._run(True)
-        u.refresh_from_db()
-        self.assertEqual((u.id_number, u.password), ('lce/pu/24u/0001', pw))
+        u.refresh_from_db(); v.refresh_from_db()
+        self.assertEqual(u.id_number, 'LCE/PU/24U/0001')
+        self.assertTrue(u.check_password('chosen-by-student'))
+        self.assertEqual(v.id_number, 'LCE/PU/24U/0002')
+        self.assertTrue(v.check_password('LCE/PU/24U/0002'))
+
+    def test_upper_casing_is_skipped_if_it_would_clash_with_another_student(self):
+        self._student('a', 'lce/pu/24u/0001', '2024')
+        self._student('b', 'LCE/PU/24U/0001', '2024')
+        self._run(True)
+        self.assertTrue(User.objects.filter(id_number='lce/pu/24u/0001').exists())
+
+    def test_short_numbers_are_padded_and_default_password_follows_the_id(self):
+        u = self._student('a', 'LCE/CS/24U/001', '2024')
+        u.set_password('LCE/CS/24U/001'); u.save()
+        w = self._student('b', 'LCE/CS/24U/002', '2024')
+        w.set_password('my-own-password'); w.save()
+        self._run(True)
+        u.refresh_from_db(); w.refresh_from_db()
+        self.assertEqual(u.id_number, 'LCE/CS/24U/0001')
+        self.assertTrue(u.check_password('LCE/CS/24U/0001'))
+        self.assertEqual(w.id_number, 'LCE/CS/24U/0002')
+        self.assertTrue(w.check_password('my-own-password'))
+        self.assertFalse(w.check_password('LCE/CS/24U/0002'))
+
+    def test_padding_skipped_when_four_digit_id_exists_and_login_still_works(self):
+        a = self._student('a', 'LCE/CS/24U/001', '2024')
+        a.set_password('LCE/CS/24U/001'); a.save()
+        self._student('b', 'LCE/CS/24U/0001', '2024')
+        self._run(True)
+        a.refresh_from_db()
+        self.assertEqual(a.id_number, 'LCE/CS/24U/001')
+        from django.contrib.auth import authenticate
+        self.assertIsNotNone(authenticate(username='LCE/CS/24U/001', password='LCE/CS/24U/001'))
+
+    def test_padded_student_can_log_in_with_new_id(self):
+        from django.contrib.auth import authenticate
+        a = self._student('a', 'LCE/CS/24U/003', '2024')
+        a.set_password('LCE/CS/24U/003'); a.save()
+        self._run(True)
+        self.assertIsNotNone(authenticate(username='LCE/CS/24U/0003', password='LCE/CS/24U/0003'))
+        self.assertIsNone(authenticate(username='LCE/CS/24U/003', password='LCE/CS/24U/003'))
