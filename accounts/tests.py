@@ -1628,3 +1628,307 @@ class OutstandingCoursesReportTests(TestCase):
     @override_settings(DEBUG=False)
     def test_renders_with_debug_off(self):
         self.assertEqual(self.get(show='all').status_code, 200)
+
+
+class BursarOtherFeesTests(TestCase):
+    other_url = reverse('accounts:bursar_other_fees')
+    fee_url = reverse('accounts:bursar_fee_structure')
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import BursarProfile, OtherFee, FeeStructure
+        cls.s1 = make_session('2025/2026', 2025, active=True)
+        cls.s2 = make_session('2026/2027', 2026)
+        cls.edu = Faculty.objects.create(name='Faculty of Education', short_name='FOE', programme_type='degree')
+        cls.sci = Faculty.objects.create(name='Faculty of Science', short_name='FOS', programme_type='degree')
+        cls.admin_fac = Faculty.objects.create(name='Central Administration', short_name='ADMIN', programme_type='degree')
+        cls.nd_fac = Faculty.objects.create(name='Diploma Studies', short_name='DS', programme_type='nd')
+        cls.bed = Department.objects.create(faculty=cls.edu, name='Biology Education', short_name='BED')
+        cls.hed = Department.objects.create(faculty=cls.edu, name='Health Education', short_name='HED')
+        cls.csc = Department.objects.create(faculty=cls.sci, name='Computer Science', short_name='CSC')
+        cls.nd_dept = Department.objects.create(faculty=cls.nd_fac, name='Diploma Public Health', short_name='DPH')
+        cls.l100 = Level.objects.create(name='100', display_name='100 Level', order=101, programme_type='degree')
+        cls.l200 = Level.objects.create(name='200', display_name='200 Level', order=102, programme_type='degree')
+        cls.app_deg = Level.objects.create(name='APP_DEG', display_name='Applicant Degree', order=103, programme_type='degree')
+        cls.nd1 = Level.objects.get(name='ND1')
+        cls.bursar = User.objects.create_user(username='bursar', password='x', user_type='bursar', is_verified=True)
+        BursarProfile.objects.create(user=cls.bursar, staff_id='BUR-1')
+
+    def setUp(self):
+        self.client.force_login(self.bursar)
+
+    def fee_form(self, **overrides):
+        data = dict(name='Student Handbook', amount='3000', academic_session=self.s2.id, programme_type='',
+                    department='', level='', is_compulsory='on')
+        data.update(overrides)
+        return data
+
+    # --- other fees ---
+
+    def test_add_fee_for_everyone(self):
+        from .models import OtherFee
+        response = self.client.post(self.other_url, self.fee_form(), follow=True)
+        self.assertContains(response, 'Added Student Handbook (2026/2027).')
+        fee = OtherFee.objects.get()
+        self.assertEqual((fee.name, fee.amount, fee.academic_session, fee.programme_type, fee.department, fee.level, fee.is_compulsory),
+                         ('Student Handbook', Decimal('3000.00'), self.s2, '', None, None, True))
+        self.assertEqual(fee.applies_to, 'All programmes / all departments / all levels')
+
+    def test_add_scoped_and_optional_fee(self):
+        from .models import OtherFee
+        data = self.fee_form(name='SIWES Registration', amount='15000', programme_type='degree', level=self.l200.id)
+        del data['is_compulsory']
+        self.client.post(self.other_url, data)
+        fee = OtherFee.objects.get()
+        self.assertEqual((fee.programme_type, fee.level, fee.is_compulsory), ('degree', self.l200, False))
+        self.assertEqual(fee.applies_to, 'Degree / all departments / 200 Level')
+
+    def test_same_fee_updates_instead_of_duplicating(self):
+        from .models import OtherFee
+        self.client.post(self.other_url, self.fee_form())
+        response = self.client.post(self.other_url, self.fee_form(name='student handbook', amount='3500'), follow=True)
+        self.assertContains(response, 'Updated student handbook (2026/2027).')
+        self.assertEqual(OtherFee.objects.count(), 1)
+        self.assertEqual(OtherFee.objects.get().amount, Decimal('3500.00'))
+
+    def test_different_group_or_session_makes_a_new_fee(self):
+        from .models import OtherFee
+        self.client.post(self.other_url, self.fee_form())
+        self.client.post(self.other_url, self.fee_form(level=self.l100.id))
+        self.client.post(self.other_url, self.fee_form(academic_session=self.s1.id))
+        self.assertEqual(OtherFee.objects.count(), 3)
+
+    def test_bad_amounts_rejected(self):
+        from .models import OtherFee
+        for bad in ['0', '-5', 'abc', '', 'NaN', 'Infinity', '100000000', '1e9']:
+            with self.subTest(amount=bad):
+                response = self.client.post(self.other_url, self.fee_form(amount=bad), follow=True)
+                self.assertContains(response, 'Enter a valid fee amount.')
+        self.assertFalse(OtherFee.objects.exists())
+
+    def test_amount_with_commas_and_extra_decimals(self):
+        from .models import OtherFee
+        self.client.post(self.other_url, self.fee_form(amount='12,500'))
+        self.client.post(self.other_url, self.fee_form(name='Odd', amount='99.999'))
+        self.assertEqual(sorted(OtherFee.objects.values_list('amount', flat=True)), [Decimal('100.00'), Decimal('12500.00')])
+
+    def test_name_and_session_required(self):
+        from .models import OtherFee
+        self.assertContains(self.client.post(self.other_url, self.fee_form(name='  '), follow=True), 'Enter the fee name')
+        self.assertContains(self.client.post(self.other_url, self.fee_form(name='x' * 121), follow=True), 'Enter the fee name')
+        self.assertContains(self.client.post(self.other_url, self.fee_form(academic_session=''), follow=True), 'Choose a session.')
+        self.assertContains(self.client.post(self.other_url, self.fee_form(academic_session='99999'), follow=True), 'Choose a session.')
+        self.assertFalse(OtherFee.objects.exists())
+
+    def test_scope_must_make_sense(self):
+        from .models import OtherFee
+        cases = [
+            (dict(programme_type='degree', department=self.nd_dept.id), 'is not a Degree department'),
+            (dict(programme_type='degree', level=self.nd1.id), 'is not a Degree level'),
+            (dict(department=self.bed.id, level=self.nd1.id), 'does not belong to Biology Education'),
+            (dict(programme_type='bogus'), 'Choose a valid programme.'),
+            (dict(department='99999'), 'Choose a valid department.'),
+            (dict(level='99999'), 'Choose a valid level.'),
+            (dict(level=self.app_deg.id), 'Choose a valid level.'),
+        ]
+        for extra, message in cases:
+            with self.subTest(extra=extra):
+                self.assertContains(self.client.post(self.other_url, self.fee_form(**extra), follow=True), message)
+        self.assertFalse(OtherFee.objects.exists())
+
+    def test_delete_needs_post(self):
+        from .models import OtherFee
+        self.client.post(self.other_url, self.fee_form())
+        fee = OtherFee.objects.get()
+        url = reverse('accounts:bursar_delete_other_fee', args=[fee.id])
+        self.client.get(url)
+        self.assertTrue(OtherFee.objects.exists())
+        self.assertContains(self.client.post(url, follow=True), 'Removed Student Handbook (2026/2027).')
+        self.assertFalse(OtherFee.objects.exists())
+
+    def test_list_defaults_to_current_session_and_can_show_all(self):
+        from .models import OtherFee
+        OtherFee.objects.create(name='Now', amount=1, academic_session=self.s1)
+        OtherFee.objects.create(name='Next', amount=2, academic_session=self.s2)
+        names = lambda **p: sorted(f.name for f in self.client.get(self.other_url, p).context['fees'])
+        self.assertEqual(names(), ['Now'])
+        self.assertEqual(names(session=self.s2.id), ['Next'])
+        self.assertEqual(names(session='all'), ['Next', 'Now'])
+
+    def test_only_bursar_can_use_the_pages(self):
+        from .models import OtherFee
+        OtherFee.objects.create(name='Keep', amount=1, academic_session=self.s1)
+        fee = OtherFee.objects.get()
+        staff = User.objects.create_user(username='st', password='x', user_type='staff', is_verified=True)
+        officer = User.objects.create_user(username='eo', password='x', user_type='exam_officer', is_verified=True)
+        for user in [None, staff, officer]:
+            if user:
+                self.client.force_login(user)
+            else:
+                self.client.logout()
+            self.assertEqual(self.client.get(self.other_url).status_code, 302)
+            self.client.post(self.other_url, self.fee_form())
+            self.client.post(reverse('accounts:bursar_delete_other_fee', args=[fee.id]))
+            self.client.post(self.fee_url, dict(action='faculty'))
+        self.assertEqual(list(OtherFee.objects.values_list('name', flat=True)), ['Keep'])
+
+    def test_sidebar_link_and_debug_off(self):
+        self.assertContains(self.client.get(reverse('accounts:bursar_dashboard')), self.other_url)
+        with override_settings(DEBUG=False):
+            self.assertEqual(self.client.get(self.other_url).status_code, 200)
+            self.assertEqual(self.client.get(self.fee_url).status_code, 200)
+
+    # --- set a fee for a whole faculty ---
+
+    def faculty_form(self, **overrides):
+        data = dict(action='faculty', academic_session=self.s2.id, faculty=self.edu.id, amount='60000',
+                    levels=[self.l100.id, self.l200.id])
+        data.update(overrides)
+        return data
+
+    def test_faculty_fee_covers_every_department_and_level(self):
+        from .models import FeeStructure
+        response = self.client.post(self.fee_url, self.faculty_form(), follow=True)
+        self.assertContains(response, '60,000.00 for 2 department(s) x 2 level(s) in Faculty of Education (2026/2027).')
+        rows = FeeStructure.objects.filter(academic_session=self.s2)
+        self.assertEqual(rows.count(), 4)
+        self.assertEqual({(r.department.short_name, r.level.name, r.amount) for r in rows},
+                         {(d, l, Decimal('60000.00')) for d in ('BED', 'HED') for l in ('100', '200')})
+        self.assertFalse(FeeStructure.objects.filter(department=self.csc).exists())
+
+    def test_faculty_fee_updates_existing_without_duplicates(self):
+        from .models import FeeStructure
+        FeeStructure.objects.create(academic_session=self.s2, department=self.bed, level=self.l100, amount=1)
+        self.client.post(self.fee_url, self.faculty_form(levels=[self.l100.id]))
+        self.client.post(self.fee_url, self.faculty_form(levels=[self.l100.id], amount='65000'))
+        rows = FeeStructure.objects.filter(academic_session=self.s2)
+        self.assertEqual(rows.count(), 2)
+        self.assertEqual({r.amount for r in rows}, {Decimal('65000.00')})
+
+    def test_faculty_fee_rejects_bad_requests_and_saves_nothing(self):
+        from .models import FeeStructure
+        empty_faculty = Faculty.objects.create(name='Faculty of Arts', short_name='FOA', programme_type='degree')
+        cases = [
+            (dict(levels=[self.nd1.id]), 'Tick only its own levels.'),
+            (dict(levels=[self.l100.id, self.nd1.id]), 'Tick only its own levels.'),
+            (dict(levels=[]), 'Tick at least one level.'),
+            (dict(levels=[self.app_deg.id]), 'Tick at least one level.'),
+            (dict(amount='0'), 'Enter a valid fee amount.'),
+            (dict(amount='abc'), 'Enter a valid fee amount.'),
+            (dict(faculty=''), 'Choose a session and a faculty.'),
+            (dict(academic_session='99999'), 'Choose a session and a faculty.'),
+            (dict(faculty=empty_faculty.id), 'has no departments yet.'),
+        ]
+        for extra, message in cases:
+            with self.subTest(extra=extra):
+                self.assertContains(self.client.post(self.fee_url, self.faculty_form(**extra), follow=True), message)
+        self.assertFalse(FeeStructure.objects.exists())
+
+    def test_applicant_levels_never_get_a_faculty_fee(self):
+        from .models import FeeStructure
+        self.client.post(self.fee_url, self.faculty_form(levels=[self.l100.id, self.app_deg.id]))
+        self.assertEqual({r.level for r in FeeStructure.objects.all()}, {self.l100})
+
+    def test_page_offers_faculties_but_not_administration(self):
+        response = self.client.get(self.fee_url)
+        faculties = [f.name for f in response.context['available_faculties']]
+        self.assertIn('Faculty of Education', faculties)
+        self.assertNotIn('Central Administration', faculties)
+        self.assertNotIn(self.app_deg, response.context['school_levels'])
+        self.assertContains(response, 'Set a Fee for a Whole Faculty')
+
+    def test_single_fee_form_still_works(self):
+        from .models import FeeStructure
+        self.client.post(self.fee_url, dict(academic_session=self.s2.id, department=self.csc.id, level=self.l100.id, amount='65000'))
+        self.assertEqual(FeeStructure.objects.get().amount, 65000)
+
+
+class StudentSeesOtherFeesTests(TestCase):
+    url = reverse('accounts:school_fees')
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import OtherFee
+        cls.s1 = make_session('2025/2026', 2025, active=True)
+        cls.s2 = make_session('2026/2027', 2026)
+        cls.edu = Faculty.objects.create(name='Faculty of Education', short_name='FOE', programme_type='degree')
+        cls.nd_fac = Faculty.objects.create(name='Diploma Studies', short_name='DS', programme_type='nd')
+        cls.bed = Department.objects.create(faculty=cls.edu, name='Biology Education', short_name='BED')
+        cls.hed = Department.objects.create(faculty=cls.edu, name='Health Education', short_name='HED')
+        cls.dph = Department.objects.create(faculty=cls.nd_fac, name='Diploma Public Health', short_name='DPH')
+        cls.l100 = Level.objects.create(name='100', display_name='100 Level', order=101, programme_type='degree')
+        cls.l200 = Level.objects.create(name='200', display_name='200 Level', order=102, programme_type='degree')
+        cls.nd1 = Level.objects.get(name='ND1')
+        cls.deg = cls.make('LCE/DEG/BED/25/0001', 'degree', cls.edu, cls.bed, cls.l200)
+        cls.nd = cls.make('LCE/ND/DPH/25/0001', 'nd', cls.nd_fac, cls.dph, cls.nd1)
+        mk = lambda name, amount, session=cls.s1, **kw: OtherFee.objects.create(name=name, amount=amount, academic_session=session, **kw)
+        mk('Everyone Fee', 3000)
+        mk('Degree Only', 4000, programme_type='degree')
+        mk('ND Only', 5000, programme_type='nd')
+        mk('Level 200 Fee', 15000, programme_type='degree', level=cls.l200)
+        mk('Level 100 Fee', 16000, level=cls.l100)
+        mk('Health Dept Fee', 17000, department=cls.hed)
+        mk('Biology Dept Fee', 18000, department=cls.bed)
+        mk('Optional Fee', 2000, is_compulsory=False)
+        mk('Next Session Fee', 9000, session=cls.s2)
+
+    @classmethod
+    def make(cls, sid, programme_type, faculty, dept, level):
+        u = User.objects.create_user(username=sid, id_number=sid, password='x', user_type='student', first_name='A', last_name='B', is_verified=True)
+        StudentProfile.objects.update_or_create(user=u, defaults=dict(
+            programme_type=programme_type, gender='F', faculty=faculty, department=dept, program=programme_type,
+            admission_year='2025', current_level=level, current_session=cls.s1, state_of_origin='Taraba', local_government='Jalingo'))
+        return StudentProfile.objects.get(user=u)
+
+    def names(self, student):
+        self.client.force_login(student.user)
+        return [f.name for f in self.client.get(self.url).context['other_fees']]
+
+    def test_each_student_sees_only_the_fees_that_apply(self):
+        self.assertEqual(sorted(self.names(self.deg)),
+                         ['Biology Dept Fee', 'Degree Only', 'Everyone Fee', 'Level 200 Fee', 'Optional Fee'])
+        self.assertEqual(sorted(self.names(self.nd)), ['Everyone Fee', 'ND Only', 'Optional Fee'])
+
+    def test_compulsory_listed_first_and_totalled(self):
+        self.client.force_login(self.deg.user)
+        response = self.client.get(self.url)
+        fees = response.context['other_fees']
+        self.assertEqual([f.is_compulsory for f in fees], [True, True, True, True, False])
+        self.assertEqual(response.context['other_fees_total'], Decimal('3000') + Decimal('4000') + Decimal('15000') + Decimal('18000'))
+        self.assertContains(response, 'Other Fees &mdash; 2025/2026')
+        self.assertContains(response, 'Level 200 Fee')
+        self.assertNotContains(response, 'Next Session Fee')
+        self.assertNotContains(response, 'Health Dept Fee')
+
+    def test_only_current_session_fees_show(self):
+        self.s2.is_active = True
+        self.s2.save()
+        self.assertEqual(self.names(self.deg), ['Next Session Fee'])
+
+    def test_no_section_when_nothing_applies(self):
+        from .models import OtherFee
+        OtherFee.objects.all().delete()
+        self.client.force_login(self.deg.user)
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['other_fees'], [])
+        self.assertNotContains(response, 'Other Fees &mdash;')
+
+    def test_query_count_does_not_grow_with_fees(self):
+        from .models import OtherFee
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.client.force_login(self.deg.user)
+        with CaptureQueriesContext(connection) as few:
+            self.client.get(self.url)
+        for i in range(15):
+            OtherFee.objects.create(name=f'Extra {i}', amount=100, academic_session=self.s1, department=self.bed)
+        with CaptureQueriesContext(connection) as many:
+            response = self.client.get(self.url)
+        self.assertEqual(len(response.context['other_fees']), 20)
+        self.assertEqual(len(few), len(many))
+
+    @override_settings(DEBUG=False)
+    def test_renders_with_debug_off(self):
+        self.client.force_login(self.nd.user)
+        self.assertContains(self.client.get(self.url), 'ND Only')

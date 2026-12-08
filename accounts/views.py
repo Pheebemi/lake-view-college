@@ -2,7 +2,8 @@ from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
 from django.db.models import Q
 from .models import (User, StaffProfile, StudentProfile, Course, CourseOffering, CourseRegistration, Department,
-    PaymentTransaction, AcademicSession, Level, Result, SemesterGPA, ResultAccessCode, normalize_result_code)
+    PaymentTransaction, AcademicSession, Level, Result, SemesterGPA, ResultAccessCode, normalize_result_code,
+    OtherFee)
 from django.contrib.auth import login, authenticate, logout, update_session_auth_hash
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -498,11 +499,14 @@ def school_fees(request):
             current_fees = 0
             messages.warning(request, f"No fee structure found for {student.current_level.display_name} in {current_session.name}. Please contact the administrator.")
         
+        other_fees = list(OtherFee.for_student(student, current_session))
         context = {
             'student': student,
             'current_session': current_session.name,
             'current_session_obj': current_session,
             'current_fees': current_fees,
+            'other_fees': other_fees,
+            'other_fees_total': sum(f.amount for f in other_fees if f.is_compulsory),
             'has_paid': bool(current_payment),
             'payments': payments,
         }

@@ -98,6 +98,35 @@
             </div>
             {% endif %}
 
+            {% if other_fees %}
+            <!-- Other Fees -->
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="bg-gray-50 px-6 py-4 border-b border-gray-200">
+                    <h2 class="text-lg font-semibold text-gray-800 flex items-center">
+                        Other Fees &mdash; {{ current_session }}
+                    </h2>
+                    <p class="text-xs text-gray-500 mt-1">Other fees set by the bursar's office for you, besides school fees.</p>
+                </div>
+                <div class="divide-y divide-gray-100">
+                    {% for fee in other_fees %}
+                    <div class="px-6 py-3 flex items-center justify-between gap-3">
+                        <div>
+                            <p class="text-sm font-medium text-gray-900">{{ fee.name }}</p>
+                            <p class="text-xs {% if fee.is_compulsory %}text-amber-700{% else %}text-gray-500{% endif %}">{% if fee.is_compulsory %}Compulsory{% else %}Optional{% endif %}</p>
+                        </div>
+                        <p class="text-sm font-semibold text-gray-900 whitespace-nowrap">&#8358;{{ fee.amount|floatformat:2 }}</p>
+                    </div>
+                    {% endfor %}
+                </div>
+                {% if other_fees_total %}
+                <div class="bg-gray-50 px-6 py-3 flex items-center justify-between border-t border-gray-200">
+                    <p class="text-sm font-semibold text-gray-700">Total compulsory</p>
+                    <p class="text-sm font-bold text-gray-900">&#8358;{{ other_fees_total|floatformat:2 }}</p>
+                </div>
+                {% endif %}
+            </div>
+            {% endif %}
+
             <!-- Payment History -->
             <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
                 <div class="bg-gray-50 px-6 py-4 border-b border-gray-200">

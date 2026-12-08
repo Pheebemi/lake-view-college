@@ -1,3 +1,7 @@
+from decimal import Decimal, InvalidOperation
+from itertools import product
+
+from django.db import transaction
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, authenticate
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -8,8 +12,8 @@ from django_ratelimit.decorators import ratelimit
 from django.views.decorators.csrf import csrf_exempt
 
 from .models import (
-    User, BursarProfile, PaymentTransaction, FeeStructure,
-    AcademicSession, Department, Level,
+    User, BursarProfile, PaymentTransaction, FeeStructure, OtherFee,
+    AcademicSession, Department, Faculty, Level, PROGRAMME_TYPE_CHOICES,
 )
 from .utils import resolve_login_username
 from core.models import ScreeningPayment
@@ -17,6 +21,22 @@ from core.models import ScreeningPayment
 
 def is_bursar(user):
     return user.is_authenticated and user.user_type == 'bursar'
+
+
+def _parse_amount(raw):
+    """A positive Naira amount with at most two decimals that fits the database, or None."""
+    try:
+        value = Decimal((raw or '').strip().replace(',', ''))
+    except InvalidOperation:
+        return None
+    if not value.is_finite() or value <= 0 or value >= Decimal('100000000'):
+        return None
+    return value.quantize(Decimal('0.01'))
+
+
+def _by_id(queryset, raw):
+    raw = (raw or '').strip()
+    return queryset.filter(id=raw).first() if raw.isdigit() else None
 
 
 @ratelimit(key='ip', rate='5/m', method='POST', block=False)
@@ -177,6 +197,9 @@ def bursar_application_fees(request):
 @user_passes_test(is_bursar)
 def bursar_fee_structure(request):
     """View and set fee amounts per session/department/level"""
+    if request.method == 'POST' and request.POST.get('action') == 'faculty':
+        return _set_faculty_fees(request)
+
     if request.method == 'POST':
         session_id = request.POST.get('academic_session')
         department_id = request.POST.get('department')
@@ -218,9 +241,134 @@ def bursar_fee_structure(request):
         'available_sessions': AcademicSession.objects.all().order_by('-start_year'),
         'available_departments': Department.objects.select_related('faculty').order_by('faculty__name', 'name'),
         'available_levels': Level.objects.order_by('programme_type', 'order'),
+        'available_faculties': Faculty.objects.exclude(short_name='ADMIN').order_by('programme_type', 'name'),
+        'school_levels': Level.objects.exclude(name__startswith='APP_').order_by('order'),
         'filter_session': filter_session,
     }
     return render(request, 'accounts/bursar/fee_structure.html', context)
+
+
+def _set_faculty_fees(request):
+    """Set one fee for every department in a faculty, for the chosen levels."""
+    session = _by_id(AcademicSession.objects.all(), request.POST.get('academic_session'))
+    faculty = _by_id(Faculty.objects.all(), request.POST.get('faculty'))
+    amount = _parse_amount(request.POST.get('amount'))
+    level_ids = [i for i in request.POST.getlist('levels') if i.isdigit()]
+    levels = list(Level.objects.filter(id__in=level_ids).exclude(name__startswith='APP_').order_by('order'))
+
+    error = None
+    if not session or not faculty:
+        error = "Choose a session and a faculty."
+    elif amount is None:
+        error = "Enter a valid fee amount."
+    elif not levels:
+        error = "Tick at least one level."
+    elif any(lvl.programme_type != faculty.programme_type for lvl in levels):
+        error = f"{faculty.name} is a {faculty.get_programme_type_display()} faculty. Tick only its own levels."
+    else:
+        departments = list(faculty.departments.order_by('name'))
+        if not departments:
+            error = f"{faculty.name} has no departments yet."
+    if error:
+        messages.error(request, error)
+        return redirect('accounts:bursar_fee_structure')
+
+    with transaction.atomic():
+        for department, level in product(departments, levels):
+            FeeStructure.objects.update_or_create(
+                academic_session=session, department=department, level=level, defaults={'amount': amount},
+            )
+    messages.success(
+        request,
+        f"Set \u20a6{amount:,.2f} for {len(departments)} department(s) x {len(levels)} level(s) "
+        f"in {faculty.name} ({session.name}).",
+    )
+    return redirect('accounts:bursar_fee_structure')
+
+
+@login_required
+@user_passes_test(is_bursar)
+def bursar_other_fees(request):
+    """Fees besides school fees (Teaching Practice, Handbook, SIWES ...), set per session and group."""
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    departments = Department.objects.select_related('faculty').order_by('faculty__name', 'name')
+    levels = Level.objects.exclude(name__startswith='APP_').order_by('order')
+
+    if request.method == 'POST':
+        name = (request.POST.get('name') or '').strip()
+        amount = _parse_amount(request.POST.get('amount'))
+        session = _by_id(sessions, request.POST.get('academic_session'))
+        programme_type = (request.POST.get('programme_type') or '').strip()
+        department = _by_id(departments, request.POST.get('department'))
+        level = _by_id(levels, request.POST.get('level'))
+        compulsory = request.POST.get('is_compulsory') == 'on'
+
+        error = None
+        if not name or len(name) > 120:
+            error = "Enter the fee name (up to 120 letters)."
+        elif amount is None:
+            error = "Enter a valid fee amount."
+        elif not session:
+            error = "Choose a session."
+        elif programme_type and programme_type not in dict(PROGRAMME_TYPE_CHOICES):
+            error = "Choose a valid programme."
+        elif (request.POST.get('department') or '').strip() and not department:
+            error = "Choose a valid department."
+        elif (request.POST.get('level') or '').strip() and not level:
+            error = "Choose a valid level."
+        elif department and programme_type and department.faculty.programme_type != programme_type:
+            error = f"{department.name} is not a {dict(PROGRAMME_TYPE_CHOICES)[programme_type]} department."
+        elif level and programme_type and level.programme_type != programme_type:
+            error = f"{level.display_name} is not a {dict(PROGRAMME_TYPE_CHOICES)[programme_type]} level."
+        elif level and department and level.programme_type != department.faculty.programme_type:
+            error = f"{level.display_name} does not belong to {department.name}."
+        if error:
+            messages.error(request, error)
+            return redirect('accounts:bursar_other_fees')
+
+        existing = OtherFee.objects.filter(
+            academic_session=session, name__iexact=name, programme_type=programme_type,
+            department=department, level=level,
+        ).first()
+        if existing:
+            existing.name, existing.amount, existing.is_compulsory = name, amount, compulsory
+            existing.save(update_fields=['name', 'amount', 'is_compulsory'])
+            messages.success(request, f"Updated {name} ({session.name}).")
+        else:
+            OtherFee.objects.create(
+                name=name, amount=amount, academic_session=session, programme_type=programme_type,
+                department=department, level=level, is_compulsory=compulsory,
+            )
+            messages.success(request, f"Added {name} ({session.name}).")
+        return redirect('accounts:bursar_other_fees')
+
+    filter_session = (request.GET.get('session') or '').strip()
+    if not filter_session:
+        active = sessions.filter(is_active=True).first()
+        filter_session = str(active.id) if active else ''
+    fees = OtherFee.objects.select_related('academic_session', 'department', 'level')
+    if filter_session.isdigit():
+        fees = fees.filter(academic_session_id=filter_session)
+
+    return render(request, 'accounts/bursar/other_fees.html', {
+        'fees': fees,
+        'available_sessions': sessions,
+        'available_departments': departments,
+        'available_levels': levels,
+        'programme_choices': PROGRAMME_TYPE_CHOICES,
+        'filter_session': filter_session,
+    })
+
+
+@login_required
+@user_passes_test(is_bursar)
+def bursar_delete_other_fee(request, fee_id):
+    fee = get_object_or_404(OtherFee, id=fee_id)
+    if request.method == 'POST':
+        label = f"{fee.name} ({fee.academic_session.name})"
+        fee.delete()
+        messages.success(request, f"Removed {label}.")
+    return redirect('accounts:bursar_other_fees')
 
 
 @login_required

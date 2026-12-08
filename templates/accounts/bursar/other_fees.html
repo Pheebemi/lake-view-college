@@ -1,0 +1,143 @@
+{% extends 'layout/bursar_layout.html' %}
+{% load static %}
+
+{% block title %}Other Fees{% endblock %}
+
+{% block layout %}
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="bg-gradient-to-r from-green-600 via-emerald-600 to-teal-700 rounded-2xl p-8 text-white shadow-xl">
+                <h1 class="text-2xl md:text-3xl font-bold mb-1">Other Fees</h1>
+                <p class="text-green-100 text-lg">Teaching Practice, Handbook, SIWES and any other fee besides school fees</p>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <h2 class="text-lg font-semibold text-gray-800 mb-4 flex items-center">
+                    <i class="ti ti-plus mr-2 text-green-500"></i> Add / Update a Fee
+                </h2>
+                <form method="POST" class="space-y-4">
+                    {% csrf_token %}
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                        <div class="sm:col-span-2">
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Fee name</label>
+                            <input type="text" name="name" required maxlength="120" placeholder="e.g. Teaching Practice Registration" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Amount (&#8358;)</label>
+                            <input type="number" step="0.01" min="0" name="amount" required placeholder="e.g. 15000" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Session</label>
+                            <select name="academic_session" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">Select session</option>
+                                {% for sess in available_sessions %}
+                                <option value="{{ sess.id }}" {% if filter_session == sess.id|stringformat:"d" %}selected{% endif %}>{{ sess.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Programme</label>
+                            <select name="programme_type" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">All programmes</option>
+                                {% for value, label in programme_choices %}
+                                <option value="{{ value }}">{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Department</label>
+                            <select name="department" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">All departments</option>
+                                {% for dept in available_departments %}
+                                <option value="{{ dept.id }}">{{ dept.faculty.name }} &mdash; {{ dept.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Level</label>
+                            <select name="level" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">All levels</option>
+                                {% for lvl in available_levels %}
+                                <option value="{{ lvl.id }}">{{ lvl.display_name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                    </div>
+                    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <label class="inline-flex items-center gap-2 text-sm text-gray-700">
+                            <input type="checkbox" name="is_compulsory" checked class="rounded border-gray-300"> Compulsory
+                        </label>
+                        <button type="submit" class="inline-flex items-center justify-center px-5 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition">
+                            <i class="ti ti-check mr-1"></i> Save fee
+                        </button>
+                    </div>
+                </form>
+                <p class="text-xs text-gray-400 mt-3">Leave programme, department or level on "All" and the fee applies to everyone in that group. Saving the same fee name for the same session and group again updates the amount.</p>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <form method="GET" class="flex items-end gap-3">
+                    <div class="sm:w-64">
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Filter by Session</label>
+                        <select name="session" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            <option value="all" {% if filter_session == 'all' %}selected{% endif %}>All Sessions</option>
+                            {% for sess in available_sessions %}
+                            <option value="{{ sess.id }}" {% if filter_session == sess.id|stringformat:"d" %}selected{% endif %}>{{ sess.name }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <button type="submit" class="inline-flex items-center px-5 py-2 bg-gray-800 text-white text-sm font-semibold rounded-lg hover:bg-gray-900 transition">
+                        <i class="ti ti-filter mr-1.5"></i> Filter
+                    </button>
+                </form>
+            </div>
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="bg-gray-50 px-6 py-4 border-b border-gray-200">
+                    <h2 class="text-lg font-semibold text-gray-800">Fees ({{ fees|length }})</h2>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Fee</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Session</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Who pays</th>
+                                <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase">Type</th>
+                                <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Amount</th>
+                                <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            {% for fee in fees %}
+                            <tr class="hover:bg-gray-50 transition">
+                                <td class="px-6 py-4 text-sm font-medium text-gray-900">{{ fee.name }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ fee.academic_session.name }}</td>
+                                <td class="px-6 py-4 text-sm text-gray-700">{{ fee.applies_to }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-center">
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full {% if fee.is_compulsory %}bg-amber-100 text-amber-800{% else %}bg-gray-100 text-gray-600{% endif %}">{% if fee.is_compulsory %}Compulsory{% else %}Optional{% endif %}</span>
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold text-gray-900">&#8358;{{ fee.amount|floatformat:2 }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-center">
+                                    <form method="POST" action="{% url 'accounts:bursar_delete_other_fee' fee.id %}" class="inline" onsubmit="return confirm('Remove this fee?');">
+                                        {% csrf_token %}
+                                        <button type="submit" class="text-red-500 hover:text-red-700" title="Delete"><i class="ti ti-trash text-lg"></i></button>
+                                    </form>
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">No other fees yet for this session.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </div>
+    </main>
+</div>
+{% endblock %}

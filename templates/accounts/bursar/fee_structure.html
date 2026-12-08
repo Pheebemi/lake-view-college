@@ -61,6 +61,56 @@
                 <p class="text-xs text-gray-400 mt-3">Setting a fee for a session/department/level combination that already has one will update it instead of creating a duplicate.</p>
             </div>
 
+            <!-- Set a fee for a whole faculty -->
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <h2 class="text-lg font-semibold text-gray-800 mb-1 flex items-center">
+                    <i class="ti ti-building mr-2 text-green-500"></i>
+                    Set a Fee for a Whole Faculty
+                </h2>
+                <p class="text-xs text-gray-500 mb-4">One amount for every department in the faculty, for the levels you tick. Existing fees for those departments and levels are updated.</p>
+                <form method="POST" class="space-y-4">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="faculty">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Academic Session</label>
+                            <select name="academic_session" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">Select session</option>
+                                {% for sess in available_sessions %}
+                                <option value="{{ sess.id }}">{{ sess.name }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Faculty</label>
+                            <select name="faculty" id="bulk-faculty" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                                <option value="">Select faculty</option>
+                                {% for fac in available_faculties %}
+                                <option value="{{ fac.id }}" data-type="{{ fac.programme_type }}">{{ fac.name }} ({{ fac.get_programme_type_display }})</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-medium text-gray-500 mb-1">Amount (&#8358;)</label>
+                            <input type="number" step="0.01" min="0" name="amount" required placeholder="e.g. 60000" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                        </div>
+                    </div>
+                    <div>
+                        <span class="block text-xs font-medium text-gray-500 mb-1">Levels</span>
+                        <div id="bulk-levels" class="flex flex-wrap gap-x-5 gap-y-2">
+                            {% for lvl in school_levels %}
+                            <label class="inline-flex items-center gap-1.5 text-sm text-gray-700" data-type="{{ lvl.programme_type }}">
+                                <input type="checkbox" name="levels" value="{{ lvl.id }}" class="rounded border-gray-300"> {{ lvl.display_name }}
+                            </label>
+                            {% endfor %}
+                        </div>
+                    </div>
+                    <button type="submit" class="inline-flex items-center px-5 py-2 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700 transition">
+                        <i class="ti ti-check mr-1"></i> Set for the whole faculty
+                    </button>
+                </form>
+            </div>
+
             <!-- Filter -->
             <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
                 <form method="GET" class="flex items-end gap-3">
@@ -129,4 +179,21 @@
         </div>
     </main>
 </div>
+<script>
+    (function () {
+        var faculty = document.getElementById('bulk-faculty');
+        var box = document.getElementById('bulk-levels');
+        if (!faculty || !box) return;
+        function sync() {
+            var type = faculty.selectedOptions[0] && faculty.selectedOptions[0].dataset.type;
+            Array.prototype.forEach.call(box.querySelectorAll('label'), function (label) {
+                var show = !type || label.dataset.type === type;
+                label.style.display = show ? '' : 'none';
+                if (!show) label.querySelector('input').checked = false;
+            });
+        }
+        faculty.addEventListener('change', sync);
+        sync();
+    })();
+</script>
 {% endblock %}

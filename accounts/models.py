@@ -1,5 +1,6 @@
 from django.contrib.auth.models import AbstractUser
 from django.db import models
+from django.db.models import Q
 from .state import NIGERIA_STATES_AND_LGAS
 from django.core.exceptions import ValidationError
 
@@ -723,3 +724,45 @@ class ResultAccessCode(models.Model):
     @property
     def is_used(self):
         return self.used_at is not None
+
+
+class OtherFee(models.Model):
+    """A fee besides school fees (e.g. Teaching Practice, Handbook), set by the bursar.
+
+    Programme, department and level are optional: leave one blank and the fee applies to everyone in that group.
+    """
+    name = models.CharField(max_length=120)
+    amount = models.DecimalField(max_digits=10, decimal_places=2, help_text="Fee amount in Naira")
+    academic_session = models.ForeignKey(AcademicSession, on_delete=models.CASCADE, related_name='other_fees')
+    programme_type = models.CharField(max_length=10, choices=PROGRAMME_TYPE_CHOICES, blank=True,
+                                      help_text="Leave blank for all programmes")
+    department = models.ForeignKey(Department, on_delete=models.CASCADE, null=True, blank=True,
+                                   related_name='other_fees', help_text="Leave blank for all departments")
+    level = models.ForeignKey(Level, on_delete=models.CASCADE, null=True, blank=True,
+                              related_name='other_fees', help_text="Leave blank for all levels")
+    is_compulsory = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ['-academic_session__start_year', 'name']
+        verbose_name = 'Other Fee'
+        verbose_name_plural = 'Other Fees'
+
+    def __str__(self):
+        return f"{self.name} - {self.academic_session.name}"
+
+    @property
+    def applies_to(self):
+        parts = [self.get_programme_type_display() if self.programme_type else 'All programmes']
+        parts.append(self.department.name if self.department_id else 'all departments')
+        parts.append(self.level.display_name if self.level_id else 'all levels')
+        return ' / '.join(parts)
+
+    @classmethod
+    def for_student(cls, student, session):
+        """Fees that apply to this student in the given session."""
+        return cls.objects.filter(academic_session=session).filter(
+            Q(programme_type='') | Q(programme_type=student.programme_type),
+            Q(department__isnull=True) | Q(department_id=student.department_id),
+            Q(level__isnull=True) | Q(level_id=student.current_level_id),
+        ).select_related('academic_session', 'department', 'level').order_by('-is_compulsory', 'name')
