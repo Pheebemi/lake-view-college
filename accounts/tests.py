@@ -2207,3 +2207,104 @@ class BursarWithoutProfileTests(TestCase):
         self.client.force_login(user)
         self.assertNotEqual(self.client.get('/accounts/bursar/dashboard/').status_code, 200)
         self.assertFalse(BursarProfile.objects.filter(user=user).exists())
+
+
+class ImportStudentFormTests(TestCase):
+    """The batch import must never duplicate a student or touch one already in the system."""
+    HEADER = ('Timestamp,Full Name,Student ID Number,Gender,Email Address,Home Address,Phone Number,Programme,'
+              'Select your Faculty,Department (Faculty of Education),Department (Faculty of Science),'
+              'Department (Faculty of Arts),Department (Faculty of Management Sciences),'
+              'Department (Faculty of Social Sciences),Current Level (Degree),Department (NCE),'
+              'Current Level (NCE),Department (ND),Current Level (ND),Which session did you enrol?')
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Science', programme_type='degree')
+        cls.csc = Department.objects.create(faculty=cls.fac, short_name='CSC', name='Computer Science')
+        cls.l200 = Level.objects.create(name='200', display_name='200 Level', order=2, programme_type='degree')
+        cls.l300 = Level.objects.create(name='300', display_name='300 Level', order=3, programme_type='degree')
+        cls.session = AcademicSession.objects.create(
+            name='2025/2026', start_year=2025, end_year=2026, is_active=True,
+            start_date='2025-09-01', end_date='2026-08-31', registration_deadline='2025-10-31')
+        u = User.objects.create_user(username='old', password='x', user_type='student',
+                                     first_name='Adam', last_name='Ismail', id_number='LCE/CS/24U/0024')
+        p, _ = StudentProfile.objects.get_or_create(user=u)
+        p.faculty, p.department, p.current_level, p.current_session = cls.fac, cls.csc, cls.l200, cls.session
+        p.programme_type, p.program, p.admission_year, p.gender = 'degree', 'BSc', '2024', 'M'
+        p.state_of_origin = p.local_government = ''
+        p.save()
+
+    def _run(self, rows, commit=False):
+        import io, os, tempfile
+        from django.core.management import call_command
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, 'f.csv')
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(self.HEADER + '\n' + '\n'.join(rows) + '\n')
+        out = io.StringIO()
+        call_command('import_student_form', path, report=os.path.join(d, 'r.csv'), commit=commit, stdout=out)
+        import csv
+        return list(csv.DictReader(open(os.path.join(d, 'r.csv')))), out.getvalue()
+
+    @staticmethod
+    def row(name, sid, email, level='300 Level', dept='Computer Science', session='2025/2026'):
+        return (f'12/7/2026 10:00:00,{name},{sid},Male,{email},Jalingo,08011112222,Degree,Faculty of Science,,'
+                f'{dept},,,,{level},,,,,{session}')
+
+    def test_preview_saves_nothing(self):
+        rep, _ = self._run([self.row('Musa Bello', 'Lce/cs/25u/0033', 'm@x.com')])
+        self.assertEqual([r['action'] for r in rep], ['NEW'])
+        self.assertEqual(StudentProfile.objects.count(), 1)
+
+    def test_commit_adds_student_with_clean_id_level_and_session(self):
+        self._run([self.row('Musa Bello', 'Lce/cs/25u/33', 'm@x.com')], commit=True)
+        u = User.objects.get(id_number='LCE/CS/25U/0033')
+        self.assertTrue(u.check_password('LCE/CS/25U/0033'))
+        p = u.studentprofile
+        self.assertEqual((p.current_level, p.current_session, p.department, p.admission_year),
+                         (self.l300, self.session, self.csc, '2025'))
+        self.assertEqual((u.first_name, u.last_name, u.email), ('Musa', 'Bello', 'm@x.com'))
+
+    def test_existing_student_is_skipped_and_untouched_even_if_id_case_differs(self):
+        rep, _ = self._run([self.row('Adam ismail', 'Lce/cs/24u/0024', 'a@x.com')], commit=True)
+        self.assertEqual(rep[0]['action'], 'EXISTS')
+        self.assertIn('form says 300 level, system has 200', rep[0]['detail'])
+        self.assertEqual(User.objects.filter(user_type='student').count(), 1)
+        self.assertEqual(StudentProfile.objects.get().current_level, self.l200)
+
+    def test_existing_matched_by_name_when_id_is_wrong(self):
+        rep, _ = self._run([self.row('ISMAIL ADAM', 'LCE/CS/25U/0099', 'a@x.com')], commit=True)
+        self.assertEqual(rep[0]['action'], 'EXISTS')
+        self.assertEqual(User.objects.filter(user_type='student').count(), 1)
+
+    def test_running_twice_does_not_duplicate(self):
+        rows = [self.row('Musa Bello', 'LCE/CS/25U/0033', 'm@x.com')]
+        self._run(rows, commit=True)
+        rep, _ = self._run(rows, commit=True)
+        self.assertEqual(rep[0]['action'], 'EXISTS')
+        self.assertEqual(User.objects.filter(user_type='student').count(), 2)
+
+    def test_repeat_submissions_use_latest(self):
+        rep, _ = self._run([self.row('Musa Bello', 'LCE/CS/25U/0033', 'm@x.com', level='200 Level'),
+                            self.row('Musa Bello', 'LCE/CS/25U/0033', 'm@x.com', level='300 Level')], commit=True)
+        self.assertEqual(len(rep), 1)
+        self.assertEqual(User.objects.get(id_number='LCE/CS/25U/0033').studentprofile.current_level, self.l300)
+
+    def test_two_people_wanting_one_id_are_both_held_back(self):
+        rep, _ = self._run([self.row('Musa Bello', 'LCE/CS/25U/0033', 'm@x.com'),
+                            self.row('Ali Garba', 'LCE/CS/25U/0033', 'a@y.com')], commit=True)
+        self.assertEqual([r['action'] for r in rep], ['FLAG', 'FLAG'])
+        self.assertEqual(User.objects.filter(user_type='student').count(), 1)
+
+    def test_id_belonging_to_someone_else_is_flagged_not_added(self):
+        rep, _ = self._run([self.row('Totally Different', 'LCE/CS/24U/0024', 't@x.com')], commit=True)
+        self.assertEqual(rep[0]['action'], 'FLAG')
+        self.assertEqual(User.objects.filter(user_type='student').count(), 1)
+
+    def test_unreadable_id_unknown_department_and_missing_level_are_flagged(self):
+        rep, _ = self._run([self.row('No Id', 'SABIU BALA', 'a@x.com'),
+                            self.row('No Dept', 'LCE/XX/25U/0001', 'b@x.com', dept='Underwater Basket Weaving'),
+                            self.row('No Level', 'LCE/CS/25U/0002', 'c@x.com', level='')], commit=True)
+        self.assertEqual([r['action'] for r in rep], ['FLAG', 'FLAG', 'FLAG'])
+        self.assertEqual(User.objects.filter(user_type='student').count(), 1)
