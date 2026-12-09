@@ -6,6 +6,11 @@ from django.db.models import Q
 from django.urls import reverse
 from .models import Course, CourseOffering, CourseRegistration, Department, StudentProfile, PaymentTransaction, AcademicSession, Level, CourseStaffAssignment
 from .result_utils import handle_result_upload
+from .feature_flags import require_staff_result_upload
+
+
+def _staff_home(request):
+    return 'accounts:manage_courses' if request.user.user_type == 'admin' else 'dashboard:staff_dashboard'
 
 def is_staff(user):
     return user.user_type in ('staff', 'admin')
@@ -434,6 +439,7 @@ def student_courses(request):
 
 @login_required
 @user_passes_test(is_staff)
+@require_staff_result_upload(_staff_home, "Results are uploaded by the exam officer.")
 def staff_result_courses(request):
     """List the courses a staff member has been assigned by an exam officer to upload results for."""
     staff_profile = request.user.staffprofile
@@ -451,6 +457,7 @@ def staff_result_courses(request):
 
 @login_required
 @user_passes_test(is_staff)
+@require_staff_result_upload(_staff_home, "Results are uploaded by the exam officer.")
 def staff_upload_result(request, course_id):
     """Upload/edit results for a course the staff member has been assigned to."""
     staff_profile = request.user.staffprofile

@@ -1321,6 +1321,7 @@ class PastSessionResultUploadTests(TestCase):
         self.assertEqual(len(response.context['students_data']), 16)
         self.assertEqual(len(few), len(many))
 
+    @override_settings(STAFF_RESULT_UPLOAD_ENABLED=True)
     def test_assigned_staff_get_the_same_past_session_list(self):
         staff_user = User.objects.create_user(username='lecturer', password='x', user_type='staff', is_verified=True)
         staff = StaffProfile.objects.get(user=staff_user)
@@ -1476,6 +1477,7 @@ class CarryoverResultTests(TestCase):
         self.assertEqual(row['results_done'], 0)
         self.assertFalse(row['is_complete'])
 
+    @override_settings(STAFF_RESULT_UPLOAD_ENABLED=True)
     def test_assigned_staff_see_carryovers_too(self):
         staff_user = User.objects.create_user(username='lecturer', password='x', user_type='staff', is_verified=True)
         CourseStaffAssignment.objects.create(staff=StaffProfile.objects.get(user=staff_user), course=self.nd1_course, assigned_by=self.officer)
@@ -2819,3 +2821,67 @@ class RegistrarPortalTests(TestCase):
                 self.client.force_login(user)
             for name in self.PAGES:
                 self.assertNotEqual(self.client.get(reverse(name)).status_code, 200, (user, name))
+
+
+class StaffResultUploadSwitchTests(TestCase):
+    """Only exam officers upload results while the staff switch is off (the default)."""
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.dept = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.course = Course.objects.create(code='BED101', title='Intro', credits=2, semester='first')
+        su = User.objects.create_user(username='lect', password='x', user_type='staff', is_verified=True)
+        StaffProfile.objects.update_or_create(user=su, defaults=dict(
+            staff_id='L1', staff_type='academic', faculty=cls.fac, department=cls.dept, qualification='MSc'))
+        cls.staff = StaffProfile.objects.get(user=su)
+        CourseStaffAssignment.objects.create(staff=cls.staff, course=cls.course)   # an old assignment stays in the data
+        cls.officer = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.officer, defaults=dict(staff_id='E1', can_manage_degree=True))
+
+    def test_default_is_off(self):
+        from django.conf import settings
+        self.assertFalse(settings.STAFF_RESULT_UPLOAD_ENABLED)
+
+    def test_staff_cannot_open_or_post_results_and_sidebar_hides_the_link(self):
+        self.client.force_login(self.staff.user)
+        for url in (reverse('accounts:staff_result_courses'),
+                    reverse('accounts:staff_upload_result', args=[self.course.id])):
+            self.assertRedirects(self.client.get(url), reverse('dashboard:staff_dashboard'), fetch_redirect_response=False)
+            self.assertRedirects(self.client.post(url, {'test_1': '10', 'exam_1': '50'}),
+                                 reverse('dashboard:staff_dashboard'), fetch_redirect_response=False)
+        self.assertEqual(Result.objects.count(), 0)
+        page = self.client.get(reverse('accounts:manage_courses'))
+        self.assertNotContains(page, 'Upload Result')
+
+    def test_exam_officer_cannot_assign_or_lock_staff_and_sidebar_hides_the_link(self):
+        self.client.force_login(self.officer)
+        dash = reverse('accounts:exam_officer_dashboard')
+        before = CourseStaffAssignment.objects.count()
+        for url in (reverse('accounts:exam_officer_manage_staff'),
+                    reverse('accounts:exam_officer_assign_staff_course', args=[self.staff.id]),
+                    reverse('accounts:exam_officer_toggle_staff_lock', args=[self.staff.id])):
+            self.assertRedirects(self.client.get(url), dash, fetch_redirect_response=False)
+            self.assertRedirects(self.client.post(url, {'course_ids': [self.course.id]}), dash, fetch_redirect_response=False)
+        self.assertEqual(CourseStaffAssignment.objects.count(), before)
+        self.staff.refresh_from_db()
+        self.assertFalse(self.staff.results_locked)
+        self.assertNotContains(self.client.get(dash), 'Manage Staff')
+
+    def test_exam_officer_can_still_upload_results(self):
+        self.client.force_login(self.officer)
+        self.assertEqual(self.client.get(reverse('accounts:exam_officer_select_course')).status_code, 200)
+
+    @override_settings(STAFF_RESULT_UPLOAD_ENABLED=True)
+    def test_switching_it_on_brings_everything_back(self):
+        self.client.force_login(self.staff.user)
+        self.assertEqual(self.client.get(reverse('accounts:staff_result_courses')).status_code, 200)
+        self.assertContains(self.client.get(reverse('accounts:manage_courses')), 'Upload Result')
+        self.client.force_login(self.officer)
+        self.assertEqual(self.client.get(reverse('accounts:exam_officer_manage_staff')).status_code, 200)
+        self.assertContains(self.client.get(reverse('accounts:exam_officer_dashboard')), 'Manage Staff')
+
+    def test_anonymous_still_goes_to_login_not_the_switch_message(self):
+        response = self.client.get(reverse('accounts:staff_result_courses'))
+        self.assertEqual(response.status_code, 302)
+        self.assertIn('login', response.url.lower())

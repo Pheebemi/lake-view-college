@@ -29,6 +29,10 @@ SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'django-insecure-#0aot&y4&=gd54c55-%
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() == 'true'
 
+# Staff uploading results for courses the exam officer assigns them. Off: only exam officers upload results.
+# Turn on by setting the environment variable STAFF_RESULT_UPLOAD_ENABLED=true.
+STAFF_RESULT_UPLOAD_ENABLED = os.getenv('STAFF_RESULT_UPLOAD_ENABLED', 'False').strip().lower() == 'true'
+
 ALLOWED_HOSTS = [
     'localhost',
     '127.0.0.1',
@@ -98,6 +102,7 @@ TEMPLATES = [
                 'django.contrib.auth.context_processors.auth',
                 'django.contrib.messages.context_processors.messages',
                 'dashboard.context_processors.notifications_processor',
+                'accounts.context_processors.feature_flags',
             ],
             # "builtins": [
             #     "django_cotton.templatetags.cotton"

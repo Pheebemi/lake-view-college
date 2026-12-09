@@ -17,6 +17,7 @@ from .models import (
     StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code, student_remark,
 )
 from .utils import resolve_login_username
+from .feature_flags import require_staff_result_upload
 from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids
 
 
@@ -457,6 +458,7 @@ def department_results_sheet(request):
 
 @login_required
 @user_passes_test(is_exam_officer)
+@require_staff_result_upload('accounts:exam_officer_dashboard', "Assigning staff to courses is switched off. Results are uploaded by the exam officer.")
 def manage_staff(request):
     """List staff in the officer's assigned programme types and manage their
     course result-upload assignments and lock status."""
@@ -507,6 +509,7 @@ def manage_staff(request):
 
 @login_required
 @user_passes_test(is_exam_officer)
+@require_staff_result_upload('accounts:exam_officer_dashboard', "Assigning staff to courses is switched off. Results are uploaded by the exam officer.")
 def assign_staff_course(request, staff_id):
     """Assign one or more courses to a staff member so they can upload results for them."""
     officer = request.user.examofficerprofile
@@ -550,6 +553,7 @@ def assign_staff_course(request, staff_id):
 
 @login_required
 @user_passes_test(is_exam_officer)
+@require_staff_result_upload('accounts:exam_officer_dashboard', "Assigning staff to courses is switched off. Results are uploaded by the exam officer.")
 def unassign_staff_course(request, staff_id, assignment_id):
     """Remove a staff member's assignment to a course."""
     officer = request.user.examofficerprofile
@@ -569,6 +573,7 @@ def unassign_staff_course(request, staff_id, assignment_id):
 
 @login_required
 @user_passes_test(is_exam_officer)
+@require_staff_result_upload('accounts:exam_officer_dashboard', "Assigning staff to courses is switched off. Results are uploaded by the exam officer.")
 def toggle_staff_lock(request, staff_id):
     """Lock or unlock a staff member's ability to add/edit results for their assigned courses."""
     officer = request.user.examofficerprofile
