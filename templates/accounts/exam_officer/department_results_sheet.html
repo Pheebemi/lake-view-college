@@ -153,6 +153,7 @@
                                 <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider no-print">Student Name</th>
                                 <th class="px-4 py-3 text-left text-xs font-medium text-green-700 uppercase tracking-wider bg-green-50">Passed Courses</th>
                                 <th class="px-4 py-3 text-left text-xs font-medium text-red-700 uppercase tracking-wider bg-red-50">Failed Courses</th>
+                                <th class="print-col px-4 py-3 text-left text-xs font-medium text-gray-700 uppercase tracking-wider">Remark</th>
                             </tr>
                         </thead>
                         <tbody class="bg-white divide-y divide-gray-200">
@@ -166,6 +167,7 @@
                                     {% if row.failed == 'NIL' %}text-gray-400{% else %}text-red-700{% endif %}">
                                     {{ row.failed }}
                                 </td>
+                                <td class="print-col px-4 py-3 text-sm font-semibold text-gray-900 whitespace-nowrap">{{ row.remark }}</td>
                             </tr>
                             {% empty %}
                             <tr>
@@ -189,7 +191,10 @@
 </div>
 
 <style>
+/* Remark is for the printed sheet only */
+.print-col { display: none; }
 @media print {
+    .print-col { display: table-cell !important; }
     @page { margin: 12mm 15mm; size: landscape; }
 
     body * { visibility: hidden; }

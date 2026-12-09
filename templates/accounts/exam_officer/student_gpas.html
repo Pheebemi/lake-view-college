@@ -142,6 +142,7 @@
                                 <th class="px-6 py-3 text-center text-xs font-medium text-gray-500 uppercase tracking-wider">2nd Sem GPA</th>
                                 <th class="px-6 py-3 text-center text-xs font-medium text-indigo-700 uppercase tracking-wider bg-indigo-50 border-l border-indigo-100">CGPA</th>
                                 <th class="px-6 py-3 text-center text-xs font-medium text-indigo-700 uppercase tracking-wider bg-indigo-50 border-r border-indigo-100 no-print">Class</th>
+                                <th class="print-col px-6 py-3 text-center text-xs font-medium text-gray-700 uppercase tracking-wider">Remark</th>
                             </tr>
                         </thead>
                         <tbody class="bg-white divide-y divide-gray-200">
@@ -207,6 +208,7 @@
                                         {{ data.latest_record.get_classification }}
                                     </span>
                                 </td>
+                                <td class="print-col px-6 py-4 text-center text-sm font-semibold">{{ data.remark }}</td>
                             </tr>
                             {% empty %}
                             <tr>
@@ -229,7 +231,10 @@
 </div>
 
 <style>
+/* Remark is for the printed sheet only */
+.print-col { display: none; }
 @media print {
+    .print-col { display: table-cell !important; }
     @page { margin: 12mm 15mm; size: landscape; }
 
     body * { visibility: hidden; }

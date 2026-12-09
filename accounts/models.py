@@ -529,6 +529,26 @@ GRADE_SCALE = (
 )
 
 
+def course_remark(grade):
+    """Remark printed beside a course result: Pass, or Fail when the grade is F."""
+    return 'Fail' if grade == 'F' else 'Pass'
+
+
+def student_remark(failed_count, has_results=True, classification=None):
+    """Remark printed beside a student on a results/GPA sheet.
+
+    Fail          - the CGPA classification is Fail
+    Carry over    - passed overall but has failed course(s) to repeat
+    Pass          - no failed course
+    -             - nothing to judge (no results)
+    """
+    if not has_results:
+        return '-'
+    if classification == 'Fail':
+        return 'Fail'
+    return 'Carry over' if failed_count else 'Pass'
+
+
 class Result(models.Model):
     student = models.ForeignKey(StudentProfile, on_delete=models.CASCADE, related_name='results')
     course = models.ForeignKey(Course, on_delete=models.CASCADE, related_name='results')
@@ -555,6 +575,10 @@ class Result(models.Model):
 
     def __str__(self):
         return f"{self.student.user.get_full_name()} - {self.course.code} - {self.grade} ({self.total_score})"
+
+    @property
+    def remark(self):
+        return course_remark(self.grade)
 
     @staticmethod
     def calculate_grade(total_score, programme_type='degree'):

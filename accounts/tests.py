@@ -2432,3 +2432,76 @@ class FixStudentDataTests(TestCase):
         self._run(True)
         self.assertIsNotNone(authenticate(username='LCE/CS/24U/0003', password='LCE/CS/24U/0003'))
         self.assertIsNone(authenticate(username='LCE/CS/24U/003', password='LCE/CS/24U/003'))
+
+
+class RemarkColumnTests(TestCase):
+    """Remark appears on the printed sheets only (the column is hidden on screen)."""
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+    unlock = StudentResultsTests.unlock
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        officer = User.objects.create_user(username='examnce2', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer, defaults=dict(staff_id='EXO-2', can_manage_nce=True))
+        cls.officer = officer
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    def test_rules(self):
+        from .models import course_remark, student_remark
+        self.assertEqual((course_remark('A'), course_remark('E'), course_remark('F')), ('Pass', 'Pass', 'Fail'))
+        self.assertEqual(student_remark(0), 'Pass')
+        self.assertEqual(student_remark(2), 'Carry over')
+        self.assertEqual(student_remark(0, has_results=False), '-')
+        self.assertEqual(student_remark(0, True, 'Fail'), 'Fail')
+        self.assertEqual(student_remark(3, True, 'Fail'), 'Fail')
+        self.assertEqual(student_remark(1, True, 'Pass'), 'Carry over')
+
+    def test_results_sheet_remark(self):
+        self.seed_three_semesters()
+        nothing = self.make_student('LCE/NCE/BED/25/0050', 'New', 'Student', 'nce', self.nce2)
+        self.client.force_login(self.officer)
+        url = reverse('accounts:exam_officer_results_sheet')
+        past = self.client.get(url, {'session': self.s1.id, 'department': self.dept.id, 'level': self.nce1.id})
+        self.assertEqual(past.context['student_results'][0]['remark'], 'Pass')
+        now = self.client.get(url, {'session': self.s2.id, 'department': self.dept.id, 'level': self.nce2.id})
+        remarks = {r['student']: r['remark'] for r in now.context['student_results']}
+        self.assertEqual(remarks[self.student], 'Carry over')
+        self.assertEqual(remarks[nothing], '-')
+        self.assertContains(now, 'print-col')
+        self.assertContains(now, 'Remark')
+
+    def test_gpa_sheet_remark(self):
+        self.seed_three_semesters()
+        failing = self.make_student('LCE/NCE/BED/25/0060', 'Fail', 'Student', 'nce', self.nce2)
+        self.add_result(failing, 'BED311', 2, 5, 10, self.s2, 'first', self.nce2)
+        for course in Course.objects.all():
+            recalculate_gpas(course, course.academic_session)
+        self.client.force_login(self.officer)
+        url = reverse('accounts:exam_officer_student_gpas')
+        past = self.client.get(url, {'session': self.s1.id, 'level': self.nce1.id})
+        self.assertEqual(past.context['student_gpas'][self.student.id]['remark'], 'Pass')
+        now = self.client.get(url, {'session': self.s2.id, 'level': self.nce2.id})
+        self.assertEqual(now.context['student_gpas'][self.student.id]['remark'], 'Carry over')
+        self.assertEqual(now.context['student_gpas'][failing.id]['remark'], 'Fail')
+        self.assertContains(now, 'print-col')
+
+    def test_student_own_result_statement_has_remark_per_course(self):
+        self.seed_three_semesters()
+        self.unlock(self.student, self.s1, self.s2)
+        response = self.client.get(RESULTS_URL)
+        self.assertContains(response, 'print-col')
+        html = response.content.decode()
+        self.assertEqual(html.count('>Fail</td>'), 1)      # BED212 only
+        self.assertGreaterEqual(html.count('>Pass</td>'), 7)
+
+    def test_course_result_and_score_sheet_print_layouts_have_remark(self):
+        import pathlib
+        src = pathlib.Path('templates/accounts/courses/result_upload.html').read_text()
+        self.assertEqual(src.count('>REMARK</th>'), 2)     # course result list + blank score sheet
+        self.assertIn("grade === 'F' ? 'Fail' : 'Pass'", src)

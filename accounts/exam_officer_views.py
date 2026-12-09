@@ -14,7 +14,7 @@ from .models import (
     User, ExamOfficerProfile, Result, SemesterGPA,
     Course, CourseOffering, CourseRegistration, StudentProfile,
     AcademicSession, Level, Department, Faculty,
-    StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code,
+    StaffProfile, CourseStaffAssignment, ResultAccessCode, generate_result_code, student_remark,
 )
 from .utils import resolve_login_username
 from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids
@@ -344,6 +344,18 @@ def view_student_gpas(request):
             student_gpas[student_id]['latest_record'] = record
             student_gpas[student_id]['cgpa'] = record.cgpa
 
+    # Remark (printed): Pass / Carry over / Fail, from the CGPA class and any failed course that session
+    failed_by_student = {}
+    if student_gpas:
+        for sid, lid in Result.objects.filter(
+            academic_session=selected_session, student_id__in=list(student_gpas), grade='F',
+        ).values_list('student_id', 'level_id'):
+            failed_by_student.setdefault(sid, []).append(lid)
+    for sid, data in student_gpas.items():
+        latest = data['latest_record']
+        failed = sum(1 for lid in failed_by_student.get(sid, []) if lid == latest.level_id)
+        data['remark'] = student_remark(failed, True, latest.get_classification())
+
     # Get available filters
     available_sessions = AcademicSession.objects.all().order_by('-start_year')
     available_levels = Level.objects.filter(
@@ -425,6 +437,7 @@ def department_results_sheet(request):
                     'student': student,
                     'passed': ', '.join(passed) if passed else '—',
                     'failed': ', '.join(failed) if failed else 'NIL',
+                    'remark': student_remark(len(failed), bool(student_result_list)),
                 })
 
     return render(request, 'accounts/exam_officer/department_results_sheet.html', {
