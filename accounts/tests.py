@@ -2505,3 +2505,25 @@ class RemarkColumnTests(TestCase):
         src = pathlib.Path('templates/accounts/courses/result_upload.html').read_text()
         self.assertEqual(src.count('>REMARK</th>'), 2)     # course result list + blank score sheet
         self.assertIn("grade === 'F' ? 'Fail' : 'Pass'", src)
+
+
+class MottoOnPrintoutsTests(TestCase):
+    """Every page that prints the school name also carries the motto."""
+    PRINTOUTS = [
+        'accounts/payment_receipt.html', 'accounts/department_students.html', 'accounts/student_profile.html',
+        'accounts/student_profile_pdf.html', 'accounts/student_results.html', 'accounts/courses/result_upload.html',
+        'accounts/courses/registered_courses.html', 'accounts/courses/student_courses.html',
+        'accounts/exam_officer/student_gpas.html', 'accounts/exam_officer/department_results_sheet.html',
+        'accounts/exam_officer/print_result_codes.html', 'accounts/exam_officer/print_result_codes_table.html',
+        'dashboard/student-dashboard.html', 'dashboard/applicant-dashboard.html', 'core/applicant_payment_receipt.html',
+    ]
+
+    def test_every_printout_has_the_motto_and_none_has_the_old_one(self):
+        import pathlib
+        for name in self.PRINTOUTS:
+            src = pathlib.Path('templates', name).read_text()
+            self.assertIn('Excellence and Service', src, name)
+            self.assertNotIn('Centre of Excellence', src, name)
+        # the course result list and the score sheet are two separate printouts in one file
+        self.assertEqual(pathlib.Path('templates/accounts/courses/result_upload.html').read_text()
+                         .count('Excellence and Service'), 2)

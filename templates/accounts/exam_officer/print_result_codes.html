@@ -43,7 +43,7 @@
         <div class="slip">
             <header>
                 <img src="{% static 'assets/images/logos/lakeview.jpg' %}" alt="">
-                <div><strong>LAKEVIEW COLLEGE OF EDUCATION</strong><span>Result Access Code &bull; {{ session.name }} Session</span></div>
+                <div><strong>LAKEVIEW COLLEGE OF EDUCATION</strong><span style="font-style:italic;display:block;">Excellence and Service</span><span>Result Access Code &bull; {{ session.name }} Session</span></div>
             </header>
             <div class="row"><b>Name:</b> {{ access.student.user.get_full_name|upper|default:"-" }}</div>
             <div class="row"><b>ID Number:</b> {{ access.student.user.id_number }}</div>
