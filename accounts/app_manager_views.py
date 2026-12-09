@@ -1,5 +1,5 @@
 """
-Application Manager Views
+Registrar (application manager) Views
 Handles all views related to application management functionality
 """
 

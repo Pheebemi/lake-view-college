@@ -2761,3 +2761,61 @@ class StaffSalaryTests(TestCase):
                 continue
             self.assertNotContains(response, '123456')
             self.assertNotContains(response, '123,456')
+
+
+class RegistrarPortalTests(TestCase):
+    """The former application-manager portal, now the Registrar portal in the standard portal layout."""
+    PAGES = ['accounts:app_manager_dashboard', 'accounts:app_manager_applicants_list',
+             'accounts:app_manager_documents', 'accounts:app_manager_merit_list',
+             'accounts:app_manager_communicate']
+
+    @classmethod
+    def setUpTestData(cls):
+        from core.models import Applicant, Program
+        cls.reg = User.objects.create_user(username='reg', password='Test12345!', user_type='application_manager',
+                                           first_name='Rita', last_name='Registrar', is_verified=True)
+        cls.student = User.objects.create_user(username='stu', password='Test12345!', user_type='student', is_verified=True)
+        prog = Program.objects.create(name='Biology Education', program_type='degree')
+        au = User.objects.create_user(username='app1', password='x', user_type='applicant', first_name='Amos', last_name='Applicant')
+        cls.applicant = Applicant.objects.create(user=au, state='Taraba', phone_number='08011112222', programs=prog,
+                                                 mode='utme', status='pending_review')
+
+    def test_login_page_uses_the_standard_login_design_and_says_registrar(self):
+        for url in ('/manager/', '/registrar/'):
+            html = self.client.get(url).content.decode()
+            self.assertIn('Registrar Login', html, url)
+            self.assertIn('lakeview.jpg', html)                 # the logo card used by every other login
+            self.assertIn('Login as', html)                     # same "Staff?" footer link as bursar/exam officer
+            self.assertNotIn('Application Manager', html)
+            self.assertNotIn('Administration Manager', html)
+
+    def test_registrar_can_sign_in_and_lands_on_the_dashboard(self):
+        response = self.client.post('/registrar/', {'username': 'reg', 'password': 'Test12345!'})
+        self.assertRedirects(response, reverse('accounts:app_manager_dashboard'))
+
+    def test_other_account_types_and_wrong_passwords_cannot_sign_in(self):
+        self.assertEqual(self.client.post('/manager/', {'username': 'stu', 'password': 'Test12345!'}).status_code, 200)
+        self.assertEqual(self.client.post('/manager/', {'username': 'reg', 'password': 'wrong'}).status_code, 200)
+        self.assertNotIn('_auth_user_id', self.client.session)
+
+    def test_every_page_renders_in_the_standard_layout_with_the_registrar_sidebar(self):
+        self.client.force_login(self.reg)
+        for name in self.PAGES + ['accounts:app_manager_applicant_detail']:
+            args = [self.applicant.id] if name.endswith('detail') else []
+            response = self.client.get(reverse(name, args=args))
+            self.assertEqual(response.status_code, 200, name)
+            html = response.content.decode()
+            self.assertIn('id="application-sidebar-brand"', html, name)       # same sidebar as the other portals
+            self.assertIn('Registrar', html, name)
+            self.assertIn('Registrar Portal', html, name)                    # gradient page header
+            self.assertNotIn('App Manager', html, name)
+            self.assertNotIn('Application Manager', html, name)
+            self.assertNotIn('from-indigo-800 to-indigo-900', html, name)    # old one-off sidebar is gone
+
+    def test_other_users_cannot_open_registrar_pages(self):
+        for user in (None, self.student):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            for name in self.PAGES:
+                self.assertNotEqual(self.client.get(reverse(name)).status_code, 200, (user, name))

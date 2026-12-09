@@ -12,6 +12,7 @@ urlpatterns = [
     path('staff/', acc_views.staff_login, name='staff_login'),
     path('exam/', exam_officer_views.exam_officer_login, name='exam_officer_login'),
     path('manager/', app_manager_views.app_manager_login, name='app_manager_login'),
+    path('registrar/', app_manager_views.app_manager_login, name='registrar_login'),
     path('bursar/', bursar_views.bursar_login, name='bursar_login'),
 
     # Forgot password (shared across every login type -- one User table)

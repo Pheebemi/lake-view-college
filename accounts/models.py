@@ -12,7 +12,7 @@ class User(AbstractUser):
         ('admin', 'Admin'),
         ('exam_officer', 'Exam Officer'),
         ('applicant', 'Applicant'),
-        ('application_manager', 'Application Manager'),
+        ('application_manager', 'Registrar'),
         ('bursar', 'Bursar'),
     )
 
