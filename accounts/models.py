@@ -71,7 +71,8 @@ class Faculty(models.Model):
         if self.image:
             return self.image.url
         else:
-            return 'https://fakeimg.pl/600x400'
+            from django.templatetags.static import static
+            return static('assets/images/logos/lakeview.jpg')
     
     class Meta:
         verbose_name_plural = 'Faculties'

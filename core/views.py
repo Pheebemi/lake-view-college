@@ -170,8 +170,22 @@ def health_check(request):
     
 
 def landing_page(request):
-    faculties = Faculty.objects.all()
-    context = {'faculties': faculties}
+    from accounts.models import StudentProfile, StaffProfile, PROGRAMME_TYPE_CHOICES
+    # Central Administration only holds the applicant "Screening" fee record, not a real faculty.
+    faculties = Faculty.objects.exclude(short_name='ADMIN').exclude(departments__short_name='SCREENING').distinct()
+    departments = Department.objects.exclude(faculty__short_name='ADMIN').exclude(short_name='SCREENING')
+    students = StudentProfile.objects.filter(current_session__is_active=True).count() \
+        or StudentProfile.objects.count()
+    labels = dict(PROGRAMME_TYPE_CHOICES)
+    types = [labels[t] for t in ('degree', 'nd', 'nce')
+             if faculties.filter(programme_type=t).exists() and t in labels]
+    context = {
+        'faculties': faculties,
+        'stat_students': students,
+        'stat_staff': StaffProfile.objects.filter(staff_type='academic', user__is_active=True).count(),
+        'stat_departments': departments.count(),
+        'programme_types': types,
+    }
     return render(request, 'core/landing.html', context)
 
 

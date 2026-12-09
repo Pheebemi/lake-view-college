@@ -2527,3 +2527,64 @@ class MottoOnPrintoutsTests(TestCase):
         # the course result list and the score sheet are two separate printouts in one file
         self.assertEqual(pathlib.Path('templates/accounts/courses/result_upload.html').read_text()
                          .count('Excellence and Service'), 2)
+
+
+class LandingPageRealDataTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.real = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.nd = Faculty.objects.create(name='School of Diploma Studies', short_name='SDS', programme_type='nd')
+        cls.admin = Faculty.objects.create(name='Central Administration', short_name='ADMIN', programme_type='degree')
+        Department.objects.create(faculty=cls.real, short_name='BED', name='Biology Education')
+        Department.objects.create(faculty=cls.nd, short_name='DPH', name='Diploma Public Health')
+        Department.objects.create(faculty=cls.admin, short_name='SCREENING', name='Screening')
+        sess = AcademicSession.objects.create(name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+                                              start_date='2026-09-01', end_date='2027-08-31',
+                                              registration_deadline='2026-10-31')
+        lvl = Level.objects.create(name='300', display_name='300 Level', order=3, programme_type='degree')
+        for i in range(3):
+            u = User.objects.create_user(username=f's{i}', password='x', user_type='student', id_number=f'LCE/BED/24U/000{i}')
+            p, _ = StudentProfile.objects.get_or_create(user=u)
+            p.faculty, p.department, p.current_level, p.current_session = cls.real, Department.objects.get(short_name='BED'), lvl, sess
+            p.programme_type, p.program, p.admission_year, p.gender = 'degree', 'BEd', '2024', 'F'
+            p.state_of_origin = p.local_government = ''
+            p.save()
+        old = AcademicSession.objects.create(name='2024/2025', start_year=2024, end_year=2025,
+                                             start_date='2024-09-01', end_date='2025-08-31',
+                                             registration_deadline='2024-10-31')
+        g = User.objects.create_user(username='grad', password='x', user_type='student', id_number='LCE/BED/22U/0001')
+        gp, _ = StudentProfile.objects.get_or_create(user=g)
+        gp.faculty, gp.department, gp.current_level, gp.current_session = cls.real, Department.objects.get(short_name='BED'), lvl, old
+        gp.programme_type, gp.program, gp.admission_year, gp.gender = 'degree', 'BEd', '2022', 'F'
+        gp.state_of_origin = gp.local_government = ''
+        gp.save()
+        staff = User.objects.create_user(username='t1', password='x', user_type='staff', is_verified=True)
+        StaffProfile.objects.update_or_create(user=staff, defaults=dict(
+            staff_id='T1', staff_type='academic', faculty=cls.real,
+            department=Department.objects.get(short_name='BED'), qualification='MSc'))
+
+    def test_numbers_come_from_the_database_and_fake_claims_are_gone(self):
+        response = self.client.get('/')
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['stat_students'], 3)       # not the graduate left in an old session
+        self.assertEqual(response.context['stat_staff'], 1)
+        self.assertEqual(response.context['stat_departments'], 2)     # Screening is not a department
+        html = response.content.decode()
+        self.assertIn('data-target="3"', html)
+        for fake in ('Years of Excellence', 'Graduate Employment', 'data-target="95"', 'data-target="200"',
+                     'fakeimg.pl', 'thousands of successful graduates', 'world-class'):
+            self.assertNotIn(fake, html)
+
+    def test_central_administration_is_not_shown_as_a_programme(self):
+        names = [f.name for f in self.client.get('/').context['faculties']]
+        self.assertIn('Faculty of Education', names)
+        self.assertNotIn('Central Administration', names)
+
+    def test_faculty_without_image_uses_the_school_logo(self):
+        self.assertIn('lakeview.jpg', self.real.faculty_img())
+
+    def test_empty_database_still_renders(self):
+        StudentProfile.objects.all().delete()
+        StaffProfile.objects.all().delete()
+        self.assertEqual(self.client.get('/').status_code, 200)

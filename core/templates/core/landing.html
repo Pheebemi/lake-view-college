@@ -26,7 +26,7 @@
                 </h1>
                 <p class="text-sm font-medium text-red-600 mb-6">Affiliate to Federal University Wukari</p>
                 <p class="text-lg text-gray-500 leading-relaxed max-w-lg mb-8">
-                    Join a community of innovators, leaders, and changemakers. Experience world-class education that prepares you for success.
+                    {% if programme_types %}{{ programme_types|join:", " }} programmes{% else %}Programmes{% endif %} in Jalingo, Taraba State, with course registration, results and fee payment handled online through the student portal.
                 </p>
                 <div class="flex flex-wrap gap-4">
                     <a href="{% url 'core:apply_page' %}" class="btn-primary">Start Your Journey</a>
@@ -40,26 +40,34 @@
     </div>
 </section>
 
-<!-- Stats Bar -->
+<!-- Stats Bar (live numbers from the college database) -->
 <section class="py-14 border-y border-gray-200 bg-gray-50">
     <div class="max-w-6xl mx-auto px-6">
         <div class="grid grid-cols-2 md:grid-cols-4 gap-8 text-center">
+            {% if stat_students %}
             <div>
-                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="30">0</div>
-                <div class="text-sm text-gray-500">Years of Excellence</div>
+                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="{{ stat_students }}">0</div>
+                <div class="text-sm text-gray-500">Students</div>
             </div>
+            {% endif %}
+            {% if stat_staff %}
             <div>
-                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="200">0</div>
-                <div class="text-sm text-gray-500">Expert Faculty</div>
+                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="{{ stat_staff }}">0</div>
+                <div class="text-sm text-gray-500">Academic Staff</div>
             </div>
+            {% endif %}
+            {% if stat_departments %}
             <div>
-                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="50">0</div>
-                <div class="text-sm text-gray-500">Programs</div>
+                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="{{ stat_departments }}">0</div>
+                <div class="text-sm text-gray-500">Departments</div>
             </div>
+            {% endif %}
+            {% if programme_types %}
             <div>
-                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="95">0</div>
-                <div class="text-sm text-gray-500">Graduate Employment</div>
+                <div class="text-3xl font-semibold text-blue-600 mb-1 count" data-target="{{ programme_types|length }}">0</div>
+                <div class="text-sm text-gray-500">Programme Types<br><span class="text-xs">{{ programme_types|join:", " }}</span></div>
             </div>
+            {% endif %}
         </div>
     </div>
 </section>
@@ -73,22 +81,22 @@
             </div>
             <div class="order-1 lg:order-2">
                 <p class="text-sm font-medium text-blue-600 mb-3">Why LakeView</p>
-                <h2 class="text-3xl font-semibold tracking-tight text-gray-900 mb-4">Built for real learning</h2>
+                <h2 class="text-3xl font-semibold tracking-tight text-gray-900 mb-4">Excellence and Service</h2>
                 <p class="text-gray-500 leading-relaxed mb-6">
-                    We combine experienced faculty, a modern curriculum, and a genuinely global outlook so every student graduates ready for the real world.
+                    LakeView College of Education is an affiliate of Federal University Wukari, training teachers and professionals in Jalingo, Taraba State.
                 </p>
                 <ul class="space-y-3">
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">Experienced, dedicated faculty across every department</span>
+                        <span class="text-gray-700">{% if programme_types %}{{ programme_types|join:", " }}{% else %}Degree, ND and NCE{% endif %} programmes in one college</span>
                     </li>
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">A curriculum that keeps pace with industry and technology</span>
+                        <span class="text-gray-700">Apply online and follow your admission from your applicant dashboard</span>
                     </li>
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">A global outlook through partnerships and exchange opportunities</span>
+                        <span class="text-gray-700">Register courses, pay fees and view results through the student portal</span>
                     </li>
                 </ul>
             </div>
@@ -101,23 +109,23 @@
     <div class="max-w-6xl mx-auto px-6">
         <div class="grid lg:grid-cols-2 gap-12 items-center">
             <div>
-                <p class="text-sm font-medium text-blue-600 mb-3">Life on campus</p>
-                <h2 class="text-3xl font-semibold tracking-tight text-gray-900 mb-4">A campus built for outcomes</h2>
+                <p class="text-sm font-medium text-blue-600 mb-3">Visit us</p>
+                <h2 class="text-3xl font-semibold tracking-tight text-gray-900 mb-4">Find us in Jalingo</h2>
                 <p class="text-gray-500 leading-relaxed mb-6">
-                    From modern laboratories to a dedicated careers office, everything on campus is designed around one goal — your success after graduation.
+                    Opposite Specialist Hospital, Off Jolly Nyame Way, Jalingo, Taraba State.
                 </p>
                 <ul class="space-y-3">
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">Modern laboratories and technology-enabled classrooms</span>
+                        <span class="text-gray-700">Secure online payment of application and school fees</span>
                     </li>
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">Career counselling, internships and job placement support</span>
+                        <span class="text-gray-700">Course registration and results available online</span>
                     </li>
                     <li class="flex items-start gap-3">
                         <i class="fas fa-check-circle text-blue-600 mt-1"></i>
-                        <span class="text-gray-700">A vibrant, diverse student community and student organizations</span>
+                        <span class="text-gray-700">Contact the college from the Get in Touch page</span>
                     </li>
                 </ul>
             </div>
@@ -140,11 +148,17 @@
         <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-6">
         {% for faculty in faculties %}
             <div class="border border-gray-200 rounded-xl overflow-hidden bg-white">
+                {% if faculty.image %}
                 <img src="{{ faculty.faculty_img }}" alt="{{ faculty.name }}" class="object-cover h-40 w-full">
+                {% else %}
+                <div class="h-40 w-full bg-gray-50 flex items-center justify-center">
+                    <img src="{% static 'assets/images/logos/lakeview.jpg' %}" alt="LakeView College" class="h-24 w-24 object-contain">
+                </div>
+                {% endif %}
                 <div class="p-6">
                     <h3 class="text-lg font-semibold text-gray-900 mb-2">{{ faculty.name }}</h3>
-                    <p class="text-sm text-gray-500 mb-4">{{ faculty.description|truncatechars:100 }}.</p>
-                    <a href="#" class="text-blue-600 hover:text-blue-700 text-sm font-medium">Learn more →</a>
+                    {% if faculty.description %}<p class="text-sm text-gray-500 mb-4">{{ faculty.description|truncatechars:100 }}</p>{% endif %}
+                    <a href="{% url 'core:program' faculty.pk %}" class="text-blue-600 hover:text-blue-700 text-sm font-medium">Learn more →</a>
                 </div>
             </div>
             {% endfor %}
@@ -159,7 +173,7 @@
             <div>
                 <h2 class="text-3xl font-semibold tracking-tight text-gray-900 mb-4">Ready to begin your journey?</h2>
                 <p class="text-gray-500 leading-relaxed mb-8">
-                    Join thousands of successful graduates who chose LakeView College for their education. Take the first step towards your future today.
+                    Applications are made online. Create an applicant account, complete the screening form and follow your admission from your dashboard.
                 </p>
                 <div class="flex flex-wrap gap-4">
                     <a href="{% url 'core:apply_page' %}" class="btn-primary">Apply Now</a>
