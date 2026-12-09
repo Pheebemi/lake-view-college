@@ -2885,3 +2885,17 @@ class StaffResultUploadSwitchTests(TestCase):
         response = self.client.get(reverse('accounts:staff_result_courses'))
         self.assertEqual(response.status_code, 302)
         self.assertIn('login', response.url.lower())
+
+class LogoutGoesBackToOwnLoginTests(TestCase):
+    """Logging out returns each kind of user to their own login page."""
+    def test_each_user_type_lands_on_its_own_login(self):
+        expected = {
+            'bursar': '/bursar/', 'exam_officer': '/exam/', 'application_manager': '/manager/',
+            'staff': '/staff/', 'student': '/login/',
+        }
+        for user_type, login_path in expected.items():
+            user = User.objects.create_user(username=f'u_{user_type}', password='x', user_type=user_type, is_verified=True)
+            self.client.force_login(user)
+            response = self.client.get(reverse('accounts:logout'))
+            self.assertRedirects(response, login_path, fetch_redirect_response=False, msg_prefix=user_type)
+            self.assertNotIn('_auth_user_id', self.client.session)

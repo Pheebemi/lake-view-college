@@ -97,6 +97,8 @@ def logout_user(request):
         return redirect('app_manager_login')
     elif user_type == 'exam_officer':
         return redirect('exam_officer_login')
+    elif user_type == 'bursar':
+        return redirect('bursar_login')
     else:
         return redirect('student_login')
 
