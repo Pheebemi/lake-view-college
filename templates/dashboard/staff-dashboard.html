@@ -171,7 +171,7 @@
                             </svg>
                         </a>
 
-                        {% if request.user.staffprofile.is_head_of_department %}
+                        {% if HOD_CREATE_STUDENT_ENABLED and request.user.staffprofile.is_head_of_department %}
                         <a href="{% url 'accounts:create_student' %}"
                            class="w-full flex items-center justify-between p-3 bg-emerald-50 hover:bg-emerald-100 rounded-lg transition-colors duration-200">
                             <div class="flex items-center">

@@ -1,0 +1,88 @@
+{% extends 'app_manager/base.html' %}
+
+{% block title %}Make Student{% endblock %}
+{% block page_title %}Make Student{% endblock %}
+
+{% block manager_content %}
+<div class="space-y-6 max-w-3xl">
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+        <h2 class="text-lg font-semibold text-gray-800 mb-1">{{ applicant.user.get_full_name }}</h2>
+        <p class="text-sm text-gray-500">
+            Admitted to {{ applicant.programs.name|default:"-" }} ({{ programme_label }})
+            {% if applicant.mode %}&bull; {{ applicant.get_mode_display }}{% endif %}
+        </p>
+        <p class="text-xs text-gray-400 mt-2">
+            Details below come from the screening form. Check them, then save to create the student record.
+            The applicant keeps their email and the password they chose; they sign in as a student with the new ID number.
+        </p>
+    </div>
+
+    <form method="POST" class="bg-white rounded-2xl shadow-md border border-gray-100 p-6 space-y-5">
+        {% csrf_token %}
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">First name (and middle name)</label>
+                <input type="text" name="first_name" value="{{ values.first_name }}" required maxlength="150" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Surname</label>
+                <input type="text" name="last_name" value="{{ values.last_name }}" required maxlength="150" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Email</label>
+                <input type="email" name="email" value="{{ values.email }}" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Gender</label>
+                <select name="gender" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">Select</option>
+                    <option value="M" {% if values.gender == 'M' %}selected{% endif %}>Male</option>
+                    <option value="F" {% if values.gender == 'F' %}selected{% endif %}>Female</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Department</label>
+                <select name="department" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">Select department</option>
+                    {% for d in departments %}<option value="{{ d.id }}" {% if values.department == d.id|stringformat:"d" %}selected{% endif %}>{{ d.name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Level</label>
+                <select name="level" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">Select level</option>
+                    {% for l in levels %}<option value="{{ l.id }}" {% if values.level == l.id|stringformat:"d" %}selected{% endif %}>{{ l.display_name }}</option>{% endfor %}
+                </select>
+            </div>
+            <div class="sm:col-span-2">
+                <label class="block text-xs font-medium text-gray-500 mb-1">Session (the year of admission comes from it)</label>
+                <select name="session" required class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">Select session</option>
+                    {% for s in sessions %}<option value="{{ s.id }}" {% if values.session == s.id|stringformat:"d" %}selected{% endif %}>{{ s.name }}</option>{% endfor %}
+                </select>
+            </div>
+        </div>
+
+        <div class="bg-gray-50 border border-gray-200 rounded-xl p-4 text-sm text-gray-700">
+            <p class="font-medium text-gray-800 mb-1">ID number</p>
+            <p>Given automatically: the next free number for the department and year.
+            {% if id_preview %}Right now that would be <strong class="font-mono">{{ id_preview }}</strong>; the final number is set when you save.{% endif %}</p>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-gray-500">
+            <div>Date of birth: <span class="text-gray-700">{{ form_obj.date_of_birth|date:"d M Y" }}</span></div>
+            <div>State / LGA: <span class="text-gray-700">{{ form_obj.state_of_origin }}, {{ form_obj.local_government }}</span></div>
+            <div>Phone: <span class="text-gray-700">{{ form_obj.phone_number }}</span></div>
+            <div>JAMB score: <span class="text-gray-700">{{ form_obj.jamb_score }}</span></div>
+        </div>
+
+        <div class="flex items-center gap-3">
+            <button type="submit" class="px-6 py-2.5 bg-green-600 text-white text-sm font-semibold rounded-lg hover:bg-green-700 transition">
+                <i class="fas fa-user-graduate mr-2"></i>Create student
+            </button>
+            <a href="{% url 'accounts:app_manager_applicant_detail' applicant.id %}" class="text-sm text-gray-500 hover:text-gray-700">Cancel</a>
+        </div>
+    </form>
+</div>
+{% endblock %}

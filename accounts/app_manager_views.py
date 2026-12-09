@@ -12,10 +12,14 @@ from django.db.models import Q, Count, Avg, Sum
 from django.core.paginator import Paginator
 from core.models import Applicant, ScreeningForm, ScreeningPayment
 from dashboard.models import Notification
-from .models import ApplicationActivity, ApplicationNote, User
+from .models import (ApplicationActivity, ApplicationNote, User, StudentProfile, Department, Level,
+                     AcademicSession)
+from .student_ids import next_student_id
 from .utils import resolve_login_username
 from datetime import datetime, timedelta
 import json
+import logging
+from django.db import transaction, IntegrityError
 
 
 def is_application_manager(user):
@@ -183,6 +187,10 @@ def applicant_detail(request, applicant_id):
     # Handle POST request for status change
     if request.method == 'POST':
         action = request.POST.get('action')
+
+        if action == 'change_status' and applicant.user.user_type == 'student':
+            messages.error(request, "This person is already a student, so their admission status can no longer be changed.")
+            return redirect('accounts:app_manager_applicant_detail', applicant_id=applicant.id)
 
         if action == 'change_status':
             new_status = request.POST.get('status')
@@ -520,3 +528,182 @@ def app_manager_communicate(request):
         'rejected_count': Applicant.objects.filter(status='rejected').count(),
     }
     return render(request, 'app_manager/communicate.html', context)
+
+
+# ----------------------------------------------------------------------------
+# Admitted applicant -> student
+# ----------------------------------------------------------------------------
+
+# Program.program_type (admissions) -> StudentProfile / Faculty programme_type
+_PROGRAMME_TYPE = {'degree': 'degree', 'diploma': 'nd', 'nce': 'nce'}
+# First level of each programme, and the level a direct-entry (DE) student starts in.
+_ENTRY_LEVELS = {'degree': ('100', '200'), 'nd': ('ND1', 'ND2'), 'nce': ('NCE1', 'NCE2')}
+_BLANKS = ('', 'N/A', 'n/a', 'not_provided@example.com')
+
+
+def _clean(value):
+    value = (value or '').strip()
+    return '' if value in _BLANKS else value
+
+
+def _applicant_programme_type(applicant, form):
+    if applicant.programs_id:
+        return _PROGRAMME_TYPE.get(applicant.programs.program_type)
+    choice = form.first_choice if form else None
+    return _PROGRAMME_TYPE.get(choice.program_type) if choice else None
+
+
+def _convert_problem(applicant, form):
+    """Why this applicant cannot be made a student right now, or None."""
+    if applicant.status != 'approved':
+        return "Only admitted applicants can be made students. Admit the applicant first."
+    if applicant.user.user_type != 'applicant' or StudentProfile.objects.filter(user=applicant.user).exists():
+        return "This person is already a student."
+    if form is None:
+        return "This applicant has no screening form yet."
+    if not _applicant_programme_type(applicant, form):
+        return "This applicant has no programme set. Set the programme first."
+    return None
+
+
+@login_required
+@user_passes_test(is_application_manager, login_url='/manager/')
+def app_manager_convert_applicant(request, applicant_id):
+    """Make an admitted applicant a student, with the next standard ID number.
+
+    The applicant's own account is converted, so they keep their email and the password they chose;
+    they then sign in as a student with the new ID number.
+    """
+    applicant = get_object_or_404(Applicant.objects.select_related('user', 'programs'), id=applicant_id)
+    form_obj = ScreeningForm.objects.filter(applicant=applicant).select_related(
+        'first_choice', 'second_choice').first()
+    detail_url = 'accounts:app_manager_applicant_detail'
+
+    problem = _convert_problem(applicant, form_obj)
+    if problem:
+        messages.error(request, problem)
+        return redirect(detail_url, applicant_id=applicant.id)
+
+    programme = _applicant_programme_type(applicant, form_obj)
+    departments = Department.objects.filter(faculty__programme_type=programme).exclude(
+        short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN').select_related('faculty').order_by('name')
+    levels = Level.objects.filter(programme_type=programme, is_active=True).order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    active_session = sessions.filter(is_active=True).first()
+
+    # What the form shows first: the screening form's details and a sensible department/level/session.
+    guess = None
+    for choice in (form_obj.first_choice, form_obj.second_choice):
+        if choice and not guess:
+            guess = departments.filter(name__iexact=choice.name.strip()).first()
+    first, direct = _ENTRY_LEVELS[programme]
+    default_level = levels.filter(name=direct if applicant.mode == 'de' else first).first()
+    middle = _clean(form_obj.middle_name)
+    initial = {
+        'first_name': ' '.join(p for p in (_clean(form_obj.first_name), middle) if p),
+        'last_name': _clean(form_obj.surname),
+        'email': _clean(form_obj.email) or applicant.user.email or '',
+        'gender': form_obj.sex or '',
+        'department': str(guess.id) if guess else '',
+        'level': str(default_level.id) if default_level else '',
+        'session': str(active_session.id) if active_session else '',
+    }
+    values = dict(initial)
+
+    if request.method == 'POST':
+        values = {k: (request.POST.get(k) or '').strip() for k in initial}
+        errors = []
+        for field, label in (('first_name', 'First name'), ('last_name', 'Last name'), ('gender', 'Gender'),
+                             ('department', 'Department'), ('level', 'Level'), ('session', 'Session')):
+            if not values[field]:
+                errors.append(f"{label} is required.")
+        department = _pick(departments, values['department'])
+        level = _pick(levels, values['level'])
+        session = _pick(sessions, values['session'])
+        if values['department'] and not department:
+            errors.append("Choose a department for this applicant's programme.")
+        if values['level'] and not level:
+            errors.append("Choose a level for this applicant's programme.")
+        if values['session'] and not session:
+            errors.append("Choose a valid session.")
+        if values['gender'] and values['gender'] not in ('M', 'F'):
+            errors.append("Choose a valid gender.")
+        email = values['email']
+        if not email:
+            errors.append("Email is required (the student pays fees with it).")
+        elif User.objects.filter(email__iexact=email).exclude(pk=applicant.user_id).exists():
+            errors.append(f"Another account already uses the email {email}.")
+        if not errors:
+            try:
+                new_id = _convert_to_student(request, applicant, form_obj, values, department, level, session)
+            except _AlreadyConverted:
+                messages.error(request, "This person was just made a student by someone else.")
+                return redirect(detail_url, applicant_id=applicant.id)
+            except Exception:
+                logging.getLogger(__name__).exception("Converting applicant %s to student failed", applicant.id)
+                messages.error(request, "Could not create the student. Nothing was saved; please try again.")
+            else:
+                messages.success(request, f"{values['first_name']} {values['last_name']} is now a student. "
+                                          f"ID number: {new_id}. They sign in with this ID number and the "
+                                          f"password they used as an applicant.")
+                return redirect(detail_url, applicant_id=applicant.id)
+        for error in errors:
+            messages.error(request, error)
+
+    preview_department = _pick(departments, values.get('department'))
+    preview_session = _pick(sessions, values.get('session'))
+    id_preview = next_student_id(preview_department, preview_session.start_year) \
+        if preview_department and preview_session else ''
+    return render(request, 'app_manager/convert_applicant.html', {
+        'id_preview': id_preview,
+        'applicant': applicant, 'form_obj': form_obj, 'values': values, 'departments': departments,
+        'levels': levels, 'sessions': sessions, 'programme_label': dict(
+            (('degree', 'Degree'), ('nd', 'ND (Diploma)'), ('nce', 'NCE')))[programme],
+    })
+
+
+class _AlreadyConverted(Exception):
+    pass
+
+
+def _pick(queryset, raw):
+    return queryset.filter(id=raw).first() if (raw or '').isdigit() else None
+
+
+def _convert_to_student(request, applicant, form_obj, values, department, level, session):
+    """Do the conversion in one transaction and return the new ID number."""
+    from dashboard.models import Notification
+    for attempt in range(5):
+        try:
+            with transaction.atomic():
+                user = User.objects.select_for_update().get(pk=applicant.user_id)
+                if user.user_type != 'applicant' or StudentProfile.objects.filter(user=user).exists():
+                    raise _AlreadyConverted()
+                new_id = next_student_id(department, session.start_year)
+                user.user_type = 'student'
+                user.id_number = new_id
+                user.first_name, user.last_name = values['first_name'], values['last_name']
+                user.email = values['email']
+                user.phone_number = _clean(form_obj.phone_number)[:15] or user.phone_number
+                user.is_verified = True
+                user.save()
+                StudentProfile.objects.update_or_create(user=user, defaults=dict(
+                    faculty=department.faculty, department=department, current_level=level,
+                    programme_type=department.faculty.programme_type, current_session=session,
+                    admission_year=str(session.start_year), gender=values['gender'],
+                    date_of_birth=form_obj.date_of_birth, state_of_origin=_clean(form_obj.state_of_origin),
+                    local_government=_clean(form_obj.local_government),
+                    permanent_address=_clean(form_obj.contact_address)[:100],
+                ))
+                ApplicationActivity.objects.create(
+                    applicant=applicant, manager=request.user, action='converted_to_student',
+                    details=f"Made a student: {new_id} ({department.name}, {level.display_name}, {session.name})")
+                Notification.objects.create(
+                    user=user,
+                    message=f"Your student record has been created. Your ID number is {new_id}. Sign in as a "
+                            f"student with this ID number and the password you used as an applicant.")
+            return new_id
+        except IntegrityError:
+            if attempt == 4:       # another registrar took the same number; try the next one
+                raise
+    raise RuntimeError("unreachable")

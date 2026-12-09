@@ -21,6 +21,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_http_methods
 from .models import Attendance, CourseRegistration, StudentProfile
 from .utils import resolve_login_username
+from .feature_flags import require_hod_create_student
 
 # Create your views here.
 
@@ -745,6 +746,7 @@ def student_courses(request):
 
 
 @login_required
+@require_hod_create_student('dashboard:staff_dashboard', "Students are created by the Registrar or the exam officer.")
 def create_student(request):
     """Allow staff to create a new student under their department"""
     if request.user.user_type != 'staff':

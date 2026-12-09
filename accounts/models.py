@@ -445,6 +445,7 @@ class ApplicationActivity(models.Model):
         ('notification_sent', 'Notification Sent'),
         ('admission_offered', 'Admission Offered'),
         ('admission_rejected', 'Admission Rejected'),
+        ('converted_to_student', 'Made a Student'),
     )
 
     applicant = models.ForeignKey('core.Applicant', on_delete=models.CASCADE, related_name='activities')

@@ -33,6 +33,10 @@ DEBUG = os.getenv('DJANGO_DEBUG', 'True').lower() == 'true'
 # Turn on by setting the environment variable STAFF_RESULT_UPLOAD_ENABLED=true.
 STAFF_RESULT_UPLOAD_ENABLED = os.getenv('STAFF_RESULT_UPLOAD_ENABLED', 'False').strip().lower() == 'true'
 
+# Heads of Department creating students. Off: students are created by the Registrar (from admitted applicants)
+# or the exam officer. Turn on with the environment variable HOD_CREATE_STUDENT_ENABLED=true.
+HOD_CREATE_STUDENT_ENABLED = os.getenv('HOD_CREATE_STUDENT_ENABLED', 'False').strip().lower() == 'true'
+
 ALLOWED_HOSTS = [
     'localhost',
     '127.0.0.1',

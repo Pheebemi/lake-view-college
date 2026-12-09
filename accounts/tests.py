@@ -11,7 +11,7 @@ from django.urls import reverse
 from django.utils import timezone
 
 from .models import (
-    AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, PaymentTransaction, ExamOfficerProfile, Faculty, Level, Result,
+    ApplicationActivity, AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, PaymentTransaction, ExamOfficerProfile, Faculty, Level, Result,
     BursarProfile, ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
     StaffSalary, SalaryPayment,
 )
@@ -1030,6 +1030,7 @@ class ExamOfficerCreateStudentTests(TestCase):
             self.client.post(self.url, self.data())
         self.assertFalse(User.objects.filter(id_number='LCE/NCE/BED/26/0001').exists())
 
+    @override_settings(HOD_CREATE_STUDENT_ENABLED=True)
     def test_sidebar_link_and_hod_page_still_work(self):
         self.assertContains(self.client.get(reverse('accounts:exam_officer_dashboard')), self.url)
         hod = User.objects.create_user(username='hod', password='x', user_type='staff', is_verified=True)
@@ -2899,3 +2900,273 @@ class LogoutGoesBackToOwnLoginTests(TestCase):
             response = self.client.get(reverse('accounts:logout'))
             self.assertRedirects(response, login_path, fetch_redirect_response=False, msg_prefix=user_type)
             self.assertNotIn('_auth_user_id', self.client.session)
+
+
+class StudentIdNumberTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        deg = Faculty.objects.create(name='Faculty of Science', short_name='FOS', programme_type='degree')
+        nd = Faculty.objects.create(name='School of Diploma', short_name='SDS', programme_type='nd')
+        nce = Faculty.objects.create(name='School of NCE', short_name='SNE', programme_type='nce')
+        cls.csc = Department.objects.create(faculty=deg, short_name='CSC', name='Computer Science')
+        cls.bus = Department.objects.create(faculty=deg, short_name='BUS', name='Business Administration')
+        cls.mth = Department.objects.create(faculty=deg, short_name='MTH', name='Mathematics')
+        cls.dph = Department.objects.create(faculty=nd, short_name='DPH', name='Diploma Public Health')
+        cls.ncis = Department.objects.create(faculty=nce, short_name='NCIS', name='NCE Islamic Studies')
+
+    def test_standard_formats_for_each_programme(self):
+        from .student_ids import next_student_id
+        self.assertEqual(next_student_id(self.csc, 2026), 'LCE/CS/26U/0001')
+        self.assertEqual(next_student_id(self.bus, 2025), 'LCE/BUA/25U/0001')
+        self.assertEqual(next_student_id(self.mth, 2026), 'LCE/MTH/26U/0001')        # no special code: short name
+        self.assertEqual(next_student_id(self.dph, 2026), 'LCE/DIP/PH/26/0001')
+        self.assertEqual(next_student_id(self.ncis, 2026), 'LCE/NCE/ISS/26/0001')
+
+    def test_next_number_follows_existing_ids_for_that_department_and_year_only(self):
+        from .student_ids import next_student_id
+        for i, n in (('a', 'LCE/CS/26U/0003'), ('b', 'lce/cs/26u/0007'), ('c', 'LCE/CS/25U/0050'),
+                     ('d', 'LCE/BUA/26U/0020'), ('e', 'LCE/CS/26U/12')):
+            User.objects.create_user(username=i, password='x', user_type='student', id_number=n)
+        self.assertEqual(next_student_id(self.csc, 2026), 'LCE/CS/26U/0013')          # highest is 12 (3-digit style counts)
+        self.assertEqual(next_student_id(self.csc, 2025), 'LCE/CS/25U/0051')
+        self.assertEqual(next_student_id(self.bus, 2026), 'LCE/BUA/26U/0021')
+        self.assertEqual(next_student_id(self.bus, 2027), 'LCE/BUA/27U/0001')
+
+
+class ConvertApplicantTests(TestCase):
+    URL = 'accounts:app_manager_convert_applicant'
+
+    @classmethod
+    def setUpTestData(cls):
+        from core.models import Applicant, Program, ProgramChoice
+        from .models import Faculty
+        cls.deg = Faculty.objects.create(name='Faculty of Science', short_name='FOS', programme_type='degree')
+        cls.nd_fac = Faculty.objects.create(name='School of Diploma', short_name='SDS', programme_type='nd')
+        cls.nce_fac = Faculty.objects.create(name='School of NCE', short_name='SNE', programme_type='nce')
+        cls.csc = Department.objects.create(faculty=cls.deg, short_name='CSC', name='Computer Science')
+        cls.bed = Department.objects.create(faculty=cls.deg, short_name='BED', name='Biology Education')
+        cls.dph = Department.objects.create(faculty=cls.nd_fac, short_name='DPH', name='Diploma Public Health')
+        cls.ncis = Department.objects.create(faculty=cls.nce_fac, short_name='NCIS', name='NCE Islamic Studies')
+        cls.l100 = Level.objects.get_or_create(name='100', defaults=dict(display_name='100 Level', order=11, programme_type='degree'))[0]
+        cls.l200 = Level.objects.get_or_create(name='200', defaults=dict(display_name='200 Level', order=12, programme_type='degree'))[0]
+        cls.nd1 = Level.objects.get(name='ND1')
+        cls.nce1 = Level.objects.get(name='NCE1')
+        cls.session = AcademicSession.objects.create(
+            name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+            start_date='2026-09-01', end_date='2027-08-31', registration_deadline='2026-10-31')
+        cls.reg = User.objects.create_user(username='reg', password='x', user_type='application_manager', is_verified=True)
+        cls.prog = Program.objects.create(name='Computer Science', program_type='degree')
+        cls.choice = ProgramChoice.objects.create(program_type='degree', name='Computer Science')
+
+    def make_applicant(self, username='amos', status='approved', program=None, mode='utme', choice=None,
+                       email=None, department_name='Computer Science', form=True):
+        from core.models import Applicant, ScreeningForm, ProgramChoice
+        user = User.objects.create_user(username=username, password='Applicant#1', user_type='applicant',
+                                        email=email or f'{username}@example.com')
+        applicant = Applicant.objects.create(user=user, state='Taraba', phone_number='08011112222',
+                                             programs=program or self.prog, mode=mode, status=status)
+        if form:
+            ptype = (program or self.prog).program_type
+            choice = choice or ProgramChoice.objects.get_or_create(program_type=ptype, name=department_name)[0]
+            ScreeningForm.objects.create(
+                applicant=applicant, first_name='Amos', middle_name='N/A', surname='Timothy',
+                date_of_birth='2005-04-03', sex='M', state_of_origin='Taraba', local_government='Jalingo',
+                email=user.email, phone_number='08011112222', contact_address='Mile Six, Jalingo',
+                jamb_score='250', first_choice=choice)
+        return applicant
+
+    def post_data(self, **kw):
+        data = dict(first_name='Amos', last_name='Timothy', email='amos@example.com', gender='M',
+                    department=self.csc.id, level=self.l100.id, session=self.session.id)
+        data.update(kw)
+        return data
+
+    def go(self, applicant, data=None):
+        self.client.force_login(self.reg)
+        url = reverse(self.URL, args=[applicant.id])
+        return self.client.post(url, data) if data is not None else self.client.get(url)
+
+    # --- access ---
+    def test_only_the_registrar_can_convert(self):
+        applicant = self.make_applicant()
+        stu = User.objects.create_user(username='stu', password='x', user_type='student')
+        staff = User.objects.create_user(username='stf', password='x', user_type='staff')
+        eo = User.objects.create_user(username='exo', password='x', user_type='exam_officer')
+        for user in (None, stu, staff, eo):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            url = reverse(self.URL, args=[applicant.id])
+            self.assertNotEqual(self.client.get(url).status_code, 200)
+            self.client.post(url, self.post_data())
+        applicant.user.refresh_from_db()
+        self.assertEqual(applicant.user.user_type, 'applicant')
+        self.assertFalse(StudentProfile.objects.filter(user=applicant.user).exists())
+
+    # --- who can be converted ---
+    def test_only_admitted_applicants_with_a_form_can_be_made_students(self):
+        for status in ('pending_review', 'rejected', 'not_applied'):
+            applicant = self.make_applicant(username=f'a_{status}', status=status)
+            response = self.go(applicant, self.post_data())
+            self.assertRedirects(response, reverse('accounts:app_manager_applicant_detail', args=[applicant.id]))
+            applicant.user.refresh_from_db()
+            self.assertEqual(applicant.user.user_type, 'applicant')
+        noform = self.make_applicant(username='noform', form=False)
+        self.go(noform, self.post_data())
+        noform.user.refresh_from_db()
+        self.assertEqual(noform.user.user_type, 'applicant')
+
+    # --- the form ---
+    def test_form_is_prefilled_from_the_screening_form(self):
+        response = self.go(self.make_applicant())
+        self.assertEqual(response.status_code, 200)
+        values = response.context['values']
+        self.assertEqual((values['first_name'], values['last_name'], values['gender']), ('Amos', 'Timothy', 'M'))
+        self.assertEqual(values['department'], str(self.csc.id))          # matched from their first choice
+        self.assertEqual(values['level'], str(self.l100.id))              # first level of the programme
+        self.assertEqual(values['session'], str(self.session.id))
+        self.assertEqual(response.context['id_preview'], 'LCE/CS/26U/0001')
+        self.assertContains(response, 'Create student')
+
+    def test_direct_entry_starts_one_level_up(self):
+        values = self.go(self.make_applicant(mode='de')).context['values']
+        self.assertEqual(values['level'], str(self.l200.id))
+
+    # --- converting ---
+    def test_conversion_creates_the_student_on_the_applicants_own_account(self):
+        from dashboard.models import Notification
+        applicant = self.make_applicant()
+        pk = applicant.user.pk
+        self.go(applicant, self.post_data())
+        user = User.objects.get(pk=pk)
+        self.assertEqual((user.user_type, user.id_number), ('student', 'LCE/CS/26U/0001'))
+        self.assertTrue(user.check_password('Applicant#1'))              # keeps the password they chose
+        self.assertEqual((user.first_name, user.last_name, user.email), ('Amos', 'Timothy', 'amos@example.com'))
+        p = user.studentprofile
+        self.assertEqual((p.department, p.faculty, p.current_level, p.current_session),
+                         (self.csc, self.deg, self.l100, self.session))
+        self.assertEqual((p.programme_type, p.admission_year, p.gender), ('degree', '2026', 'M'))
+        self.assertEqual((str(p.date_of_birth), p.state_of_origin, p.local_government, p.permanent_address),
+                         ('2005-04-03', 'Taraba', 'Jalingo', 'Mile Six, Jalingo'))
+        self.assertTrue(ApplicationActivity.objects.filter(
+            applicant=applicant, action='converted_to_student', details__contains='LCE/CS/26U/0001').exists())
+        self.assertTrue(Notification.objects.filter(user=user, message__contains='LCE/CS/26U/0001').exists())
+        applicant.refresh_from_db()
+        self.assertEqual(applicant.status, 'approved')
+        from django.contrib.auth import authenticate
+        self.assertIsNotNone(authenticate(username='LCE/CS/26U/0001', password='Applicant#1'))   # student login works
+
+    def test_a_second_submit_does_not_make_a_second_student(self):
+        applicant = self.make_applicant()
+        self.go(applicant, self.post_data())
+        self.go(applicant, self.post_data())
+        self.assertEqual(StudentProfile.objects.filter(user=applicant.user).count(), 1)
+        self.assertEqual(ApplicationActivity.objects.filter(applicant=applicant, action='converted_to_student').count(), 1)
+        applicant.user.refresh_from_db()
+        self.assertEqual(applicant.user.id_number, 'LCE/CS/26U/0001')
+
+    def test_ids_run_in_order_per_department_and_skip_taken_numbers(self):
+        User.objects.create_user(username='old', password='x', user_type='student', id_number='LCE/CS/26U/0005')
+        first = self.make_applicant('one')
+        second = self.make_applicant('two')
+        self.go(first, self.post_data(email='one@x.com'))
+        self.go(second, self.post_data(email='two@x.com'))
+        other = self.make_applicant('three', department_name='Biology Education')
+        self.go(other, self.post_data(email='three@x.com', department=self.bed.id))
+        ids = [User.objects.get(pk=a.user.pk).id_number for a in (first, second, other)]
+        self.assertEqual(ids, ['LCE/CS/26U/0006', 'LCE/CS/26U/0007', 'LCE/BE/26U/0001'])
+
+    def test_nd_and_nce_use_their_own_formats_and_first_levels(self):
+        from core.models import Program
+        nd = self.make_applicant('ndp', program=Program.objects.create(name='Public Health', program_type='diploma'),
+                                 department_name='Diploma Public Health')
+        self.assertEqual(self.go(nd).context['values']['level'], str(self.nd1.id))
+        self.go(nd, self.post_data(email='nd@x.com', department=self.dph.id, level=self.nd1.id))
+        self.assertEqual(User.objects.get(pk=nd.user.pk).id_number, 'LCE/DIP/PH/26/0001')
+        nce = self.make_applicant('ncep', program=Program.objects.create(name='Islamic Studies', program_type='nce'),
+                                  department_name='NCE Islamic Studies')
+        self.go(nce, self.post_data(email='nce@x.com', department=self.ncis.id, level=self.nce1.id))
+        self.assertEqual(User.objects.get(pk=nce.user.pk).id_number, 'LCE/NCE/ISS/26/0001')
+
+    def test_bad_input_saves_nothing(self):
+        applicant = self.make_applicant()
+        other = User.objects.create_user(username='taken', password='x', user_type='student', email='used@example.com')
+        for bad in (dict(gender=''), dict(department=''), dict(first_name=''), dict(email=''),
+                    dict(email='USED@example.com'), dict(department=self.dph.id),      # ND dept for a degree applicant
+                    dict(level=self.nd1.id), dict(session='999999'), dict(gender='X')):
+            self.go(applicant, self.post_data(**bad))
+            applicant.user.refresh_from_db()
+            self.assertEqual(applicant.user.user_type, 'applicant', bad)
+        self.assertFalse(StudentProfile.objects.filter(user=applicant.user).exists())
+        # their own current email is fine
+        self.go(applicant, self.post_data(email=applicant.user.email))
+        self.assertEqual(User.objects.get(pk=applicant.user.pk).user_type, 'student')
+
+    def test_a_clash_with_another_registrar_picks_the_next_number(self):
+        from unittest import mock
+        User.objects.create_user(username='clash', password='x', user_type='student', id_number='LCE/CS/26U/0001')
+        applicant = self.make_applicant()
+        with mock.patch('accounts.app_manager_views.next_student_id',
+                        side_effect=['LCE/CS/26U/0001', 'LCE/CS/26U/0002', 'LCE/CS/26U/0002']):
+            self.go(applicant, self.post_data())
+        self.assertEqual(User.objects.get(pk=applicant.user.pk).id_number, 'LCE/CS/26U/0002')
+
+    def test_status_of_someone_already_a_student_cannot_be_changed(self):
+        applicant = self.make_applicant()
+        self.go(applicant, self.post_data())
+        response = self.client.post(reverse('accounts:app_manager_applicant_detail', args=[applicant.id]),
+                                    {'action': 'change_status', 'status': 'rejected', 'comment': 'oops'})
+        self.assertEqual(response.status_code, 302)
+        applicant.refresh_from_db()
+        self.assertEqual(applicant.status, 'approved')
+
+    # --- the button ---
+    def test_detail_page_button_and_student_id(self):
+        ok = self.make_applicant('ok')
+        pending = self.make_applicant('pend', status='pending_review')
+        self.client.force_login(self.reg)
+        self.assertContains(self.client.get(reverse('accounts:app_manager_applicant_detail', args=[ok.id])), 'Make student')
+        self.assertNotContains(self.client.get(reverse('accounts:app_manager_applicant_detail', args=[pending.id])), 'Make student')
+        self.go(ok, self.post_data())
+        page = self.client.get(reverse('accounts:app_manager_applicant_detail', args=[ok.id]))
+        self.assertContains(page, 'LCE/CS/26U/0001')
+        self.assertNotContains(page, 'Make student')
+
+
+class HodCreateStudentSwitchTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.dept = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.hod_user = User.objects.create_user(username='hod', password='x', user_type='staff', is_verified=True)
+        StaffProfile.objects.update_or_create(user=cls.hod_user, defaults=dict(
+            staff_id='H1', staff_type='academic', faculty=cls.fac, department=cls.dept,
+            qualification='PhD', is_head_of_department=True))
+        cls.eo = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.eo, defaults=dict(staff_id='E1', can_manage_degree=True))
+
+    def test_hod_cannot_create_students_by_default(self):
+        self.client.force_login(self.hod_user)
+        url = reverse('accounts:create_student')
+        self.assertRedirects(self.client.get(url), reverse('dashboard:staff_dashboard'), fetch_redirect_response=False)
+        before = User.objects.count()
+        self.client.post(url, {'first_name': 'A', 'last_name': 'B', 'id_number': 'LCE/BED/26U/0001'})
+        self.assertEqual(User.objects.count(), before)
+        for page in (reverse('dashboard:staff_dashboard'), reverse('accounts:manage_courses')):
+            self.assertNotContains(self.client.get(page), 'Create Student')
+
+    def test_hod_still_sees_department_students(self):
+        self.client.force_login(self.hod_user)
+        self.assertEqual(self.client.get(reverse('accounts:department_students')).status_code, 200)
+
+    @override_settings(HOD_CREATE_STUDENT_ENABLED=True)
+    def test_switching_it_on_brings_it_back(self):
+        self.client.force_login(self.hod_user)
+        self.assertEqual(self.client.get(reverse('accounts:create_student')).status_code, 200)
+        self.assertContains(self.client.get(reverse('dashboard:staff_dashboard')), 'Create Student')
+
+    def test_exam_officer_can_still_create_students(self):
+        self.client.force_login(self.eo)
+        self.assertEqual(self.client.get(reverse('accounts:exam_officer_create_student')).status_code, 200)
