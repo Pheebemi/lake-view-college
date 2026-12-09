@@ -1,0 +1,153 @@
+{% extends 'layout/bursar_layout.html' %}
+{% load static %}
+
+{% block title %}Payroll{% endblock %}
+
+{% block layout %}
+<style>
+    .print-only { display: none; }
+    @media print {
+        @page { size: A4 landscape; margin: 10mm; }
+        aside, nav, header, .no-print { display: none !important; }
+        .page-wrapper { margin-left: 0 !important; }
+        main { background: #fff !important; padding: 0 !important; overflow: visible !important; }
+        .print-only { display: block !important; }
+        .print-card { box-shadow: none !important; border: 1px solid #999 !important; border-radius: 0 !important; }
+        table { font-size: 11px; }
+        tr { break-inside: avoid; }
+    }
+</style>
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="no-print bg-gradient-to-r from-green-600 via-emerald-600 to-teal-700 rounded-2xl p-8 text-white shadow-xl">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Payroll &mdash; {{ month_label }}</h1>
+                        <p class="text-green-100 text-lg">Record the salaries you have paid. The system only records; it does not send money.</p>
+                    </div>
+                    <button type="button" onclick="window.print()" class="inline-flex items-center px-5 py-2.5 bg-white/20 backdrop-blur-sm text-white rounded-xl font-semibold hover:bg-white/30 transition">
+                        <i class="ti ti-printer mr-2"></i> Print
+                    </button>
+                </div>
+            </div>
+
+            <div class="no-print bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+                <form method="GET" class="flex flex-wrap items-end gap-3">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Month</label>
+                        <input type="month" name="month" value="{{ month_value }}" max="{{ current_month_value }}" class="px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                    </div>
+                    <button type="submit" class="inline-flex items-center px-5 py-2 bg-gray-800 text-white text-sm font-semibold rounded-lg hover:bg-gray-900"><i class="ti ti-calendar mr-1.5"></i> Show</button>
+                </form>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 no-print">
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Total payroll</div><div class="text-2xl font-bold text-gray-900">&#8358;{{ grand_total|floatformat:"2g" }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Paid</div><div class="text-2xl font-bold text-green-600">&#8358;{{ paid_total|floatformat:"2g" }}</div></div>
+                <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Still to pay</div><div class="text-2xl font-bold text-amber-600">&#8358;{{ outstanding_total|floatformat:"2g" }}</div></div>
+            </div>
+
+            {% if is_future %}
+            <div class="no-print bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-5 py-3 text-sm">This month has not started yet, so salaries cannot be marked paid.</div>
+            {% endif %}
+
+            {% if unpaid_count and not is_future %}
+            <div class="no-print bg-white rounded-2xl shadow-md border border-gray-100 p-5">
+                <form method="POST" class="flex flex-wrap items-end gap-3" onsubmit="return confirm('Mark all {{ unpaid_count }} unpaid salaries for {{ month_label }} as paid?');">
+                    {% csrf_token %}
+                    <input type="hidden" name="month" value="{{ month_value }}">
+                    <input type="hidden" name="action" value="pay_all">
+                    <div>
+                        <label class="block text-xs font-medium text-gray-500 mb-1">Mark all {{ unpaid_count }} unpaid as paid by</label>
+                        <select name="method" class="px-3 py-2 text-sm border border-gray-300 rounded-lg">
+                            {% for value, label in methods %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                        </select>
+                    </div>
+                    <button type="submit" class="px-5 py-2 bg-green-600 text-white text-sm font-semibold rounded-lg hover:bg-green-700">Mark all paid</button>
+                </form>
+            </div>
+            {% endif %}
+
+            <div class="print-only text-center mb-3">
+                <img src="{% static 'assets/images/logos/lakeview.jpg' %}" alt="Logo" style="height:70px;margin:0 auto;">
+                <h1 style="font-size:20px;font-weight:700;margin-top:6px;">LAKEVIEW COLLEGE OF EDUCATION</h1>
+                <p style="font-size:12px;font-style:italic;color:#555;">Excellence and Service</p>
+                <h2 style="font-size:15px;font-weight:700;margin-top:8px;text-decoration:underline;">STAFF PAYROLL &mdash; {{ month_label|upper }}</h2>
+            </div>
+
+            <div class="print-card bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">S/N</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Staff ID</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Department</th>
+                                <th class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase">Gross salary (&#8358;)</th>
+                                <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
+                                <th class="no-print px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            {% for row in rows %}
+                            <tr>
+                                <td class="px-4 py-3 text-sm text-gray-500">{{ forloop.counter }}</td>
+                                <td class="px-4 py-3 whitespace-nowrap text-sm text-gray-700">{% if row.staff %}{{ row.staff.staff_id }}{% else %}{{ row.staff_id_number }}{% endif %}</td>
+                                <td class="px-4 py-3 text-sm font-medium text-gray-900">{{ row.name }}</td>
+                                <td class="px-4 py-3 text-sm text-gray-700">{% if row.staff %}{{ row.staff.department.name }}{% else %}-{% endif %}</td>
+                                <td class="px-4 py-3 whitespace-nowrap text-sm text-right font-semibold">{{ row.amount|floatformat:"2g" }}</td>
+                                <td class="px-4 py-3 whitespace-nowrap text-sm">
+                                    {% if row.payment %}
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-green-100 text-green-800">Paid</span>
+                                    <span class="text-xs text-gray-500">{{ row.payment.get_method_display }}, {{ row.payment.paid_on|date:"d M Y" }}</span>
+                                    {% else %}
+                                    <span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800">Not paid</span>
+                                    {% endif %}
+                                </td>
+                                <td class="no-print px-4 py-3 whitespace-nowrap">
+                                    {% if row.payment %}
+                                    <form method="POST" onsubmit="return confirm('Remove this payment record?');">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="month" value="{{ month_value }}">
+                                        <input type="hidden" name="action" value="undo">
+                                        <input type="hidden" name="payment_id" value="{{ row.payment.id }}">
+                                        <button type="submit" class="text-xs text-red-500 hover:text-red-700">Undo</button>
+                                    </form>
+                                    {% elif not is_future %}
+                                    <form method="POST" class="flex items-center gap-2">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="month" value="{{ month_value }}">
+                                        <input type="hidden" name="action" value="pay">
+                                        <input type="hidden" name="staff_id" value="{{ row.staff.id }}">
+                                        <select name="method" class="px-2 py-1 text-xs border border-gray-300 rounded-lg">
+                                            {% for value, label in methods %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+                                        </select>
+                                        <button type="submit" class="px-3 py-1 bg-green-600 text-white text-xs font-medium rounded-lg hover:bg-green-700">Mark paid</button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="7" class="px-6 py-12 text-center text-gray-500">No staff have a salary set yet. Set salaries under Staff Salaries first.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                        {% if rows %}
+                        <tfoot class="bg-gray-50 font-semibold text-gray-800">
+                            <tr>
+                                <td colspan="4" class="px-4 py-3 text-right">Total</td>
+                                <td class="px-4 py-3 text-right">{{ grand_total|floatformat:"2g" }}</td>
+                                <td colspan="2" class="px-4 py-3 text-xs text-gray-500">Paid {{ paid_total|floatformat:"2g" }} &middot; To pay {{ outstanding_total|floatformat:"2g" }}</td>
+                            </tr>
+                        </tfoot>
+                        {% endif %}
+                    </table>
+                </div>
+            </div>
+
+        </div>
+    </main>
+</div>
+{% endblock %}

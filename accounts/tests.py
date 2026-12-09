@@ -1,5 +1,6 @@
 import datetime
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 from django.db import connection
@@ -12,6 +13,7 @@ from django.utils import timezone
 from .models import (
     AcademicSession, Course, CourseOffering, CourseRegistration, CourseStaffAssignment, Department, PaymentTransaction, ExamOfficerProfile, Faculty, Level, Result,
     BursarProfile, ResultAccessCode, SemesterGPA, StaffProfile, StudentProfile, User,
+    StaffSalary, SalaryPayment,
 )
 from .result_utils import recalculate_gpas
 
@@ -2588,3 +2590,174 @@ class LandingPageRealDataTests(TestCase):
         StudentProfile.objects.all().delete()
         StaffProfile.objects.all().delete()
         self.assertEqual(self.client.get('/').status_code, 200)
+
+
+class StaffSalaryTests(TestCase):
+    """Salaries are bursar-only; payroll is record-only, exact, and never double-counted."""
+    SAL_URL = reverse('accounts:bursar_staff_salaries')
+    PAY_URL = reverse('accounts:bursar_payroll')
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.dept = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.bursar = User.objects.create_user(username='bur', password='x', user_type='bursar', is_verified=True)
+        cls.ada = cls.make_staff('ada', 'STF-1', 'Ada', 'Obi')
+        cls.bala = cls.make_staff('bala', 'STF-2', 'Bala', 'Musa')
+        cls.gone = cls.make_staff('gone', 'STF-3', 'Gone', 'Away', active=False)
+        cls.exam = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        cls.student = User.objects.create_user(username='stu', password='x', user_type='student', is_verified=True)
+
+    @classmethod
+    def make_staff(cls, username, staff_id, first, last, active=True):
+        u = User.objects.create_user(username=username, password='x', user_type='staff', first_name=first,
+                                     last_name=last, is_verified=True, is_active=active)
+        StaffProfile.objects.update_or_create(user=u, defaults=dict(
+            staff_id=staff_id, staff_type='academic', faculty=cls.fac, department=cls.dept, qualification='MSc'))
+        return StaffProfile.objects.get(user=u)
+
+    def setUp(self):
+        self.client.force_login(self.bursar)
+        today = timezone.localdate()
+        self.month = f'{today.year:04d}-{today.month:02d}'
+        prev = (today.replace(day=1) - timedelta(days=1))
+        self.prev_month = f'{prev.year:04d}-{prev.month:02d}'
+        nxt = (today.replace(day=28) + timedelta(days=10))
+        self.next_month = f'{nxt.year:04d}-{nxt.month:02d}'
+
+    def set_salary(self, staff, amount):
+        return self.client.post(self.SAL_URL, {'staff_id': staff.id, 'amount': amount})
+
+    def pay(self, staff, month=None, method='bank'):
+        return self.client.post(self.PAY_URL, {'action': 'pay', 'staff_id': staff.id, 'method': method,
+                                               'month': month or self.month})
+
+    # --- access: only the bursar ---
+    def test_nobody_else_can_open_or_change_salaries(self):
+        self.set_salary(self.ada, '100000')
+        for user in (None, self.ada.user, self.exam, self.student):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            for url in (self.SAL_URL, self.PAY_URL):
+                self.assertNotEqual(self.client.get(url).status_code, 200, (user, url))
+            self.client.post(self.SAL_URL, {'staff_id': self.ada.id, 'amount': '1'})
+            self.client.post(self.SAL_URL, {'staff_id': self.ada.id, 'action': 'remove'})
+            self.client.post(self.PAY_URL, {'action': 'pay_all', 'method': 'cash', 'month': self.month})
+        self.assertEqual(StaffSalary.objects.get(staff=self.ada).monthly_amount, Decimal('100000.00'))
+        self.assertEqual(SalaryPayment.objects.count(), 0)
+
+    # --- setting salaries ---
+    def test_set_update_and_remove_salary(self):
+        self.set_salary(self.ada, '150,000')
+        s = StaffSalary.objects.get(staff=self.ada)
+        self.assertEqual((s.monthly_amount, s.updated_by), (Decimal('150000.00'), self.bursar))
+        self.set_salary(self.ada, '175000.50')
+        self.assertEqual(StaffSalary.objects.get(staff=self.ada).monthly_amount, Decimal('175000.50'))
+        self.client.post(self.SAL_URL, {'staff_id': self.ada.id, 'action': 'remove'})
+        self.assertFalse(StaffSalary.objects.filter(staff=self.ada).exists())
+
+    def test_bad_amounts_and_unknown_or_inactive_staff_are_rejected(self):
+        for bad in ('', '0', '-5', 'abc', 'nan', 'inf', '1e9', '999999999', '12.345.6'):
+            self.set_salary(self.ada, bad)
+        self.assertFalse(StaffSalary.objects.exists())
+        self.client.post(self.SAL_URL, {'staff_id': '99999', 'amount': '1000'})
+        self.set_salary(self.gone, '1000')
+        self.assertFalse(StaffSalary.objects.exists())
+
+    # --- payroll ---
+    def test_marking_paid_records_the_exact_salary_once(self):
+        self.set_salary(self.ada, '150000')
+        self.pay(self.ada, method='cash')
+        self.pay(self.ada)                                    # double click / resubmit
+        payment = SalaryPayment.objects.get()
+        self.assertEqual((payment.amount, payment.method, payment.staff_name, payment.staff_id_number),
+                         (Decimal('150000.00'), 'cash', 'Ada Obi', 'STF-1'))
+        self.assertEqual((payment.recorded_by, payment.paid_on), (self.bursar, timezone.localdate()))
+
+    def test_raising_salary_later_does_not_change_a_month_already_paid(self):
+        self.set_salary(self.ada, '100000')
+        self.pay(self.ada, month=self.prev_month)
+        self.set_salary(self.ada, '200000')
+        self.assertEqual(SalaryPayment.objects.get().amount, Decimal('100000.00'))
+        response = self.client.get(self.PAY_URL, {'month': self.prev_month})
+        self.assertEqual(response.context['paid_total'], Decimal('100000.00'))
+        self.assertEqual(response.context['outstanding_total'], Decimal('0.00'))
+        now = self.client.get(self.PAY_URL, {'month': self.month})
+        self.assertEqual(now.context['outstanding_total'], Decimal('200000.00'))
+
+    def test_cannot_pay_without_salary_with_bad_method_or_for_a_future_month(self):
+        self.pay(self.ada)                                    # no salary set
+        self.set_salary(self.ada, '100000')
+        self.pay(self.ada, method='bitcoin')
+        self.pay(self.ada, month=self.next_month)
+        self.pay(self.gone)                                   # inactive staff
+        self.assertEqual(SalaryPayment.objects.count(), 0)
+
+    def test_pay_all_only_pays_active_staff_with_a_salary_and_skips_those_already_paid(self):
+        self.set_salary(self.ada, '100000')
+        self.set_salary(self.bala, '80000')
+        StaffSalary.objects.create(staff=self.gone, monthly_amount=Decimal('50000'))
+        self.pay(self.ada, method='cash')
+        self.client.post(self.PAY_URL, {'action': 'pay_all', 'method': 'bank', 'month': self.month})
+        self.client.post(self.PAY_URL, {'action': 'pay_all', 'method': 'bank', 'month': self.month})
+        self.assertEqual(SalaryPayment.objects.count(), 2)
+        self.assertEqual(SalaryPayment.objects.get(staff=self.ada).method, 'cash')       # not overwritten
+        self.assertEqual(SalaryPayment.objects.get(staff=self.bala).amount, Decimal('80000.00'))
+        self.assertFalse(SalaryPayment.objects.filter(staff=self.gone).exists())
+
+    def test_undo_removes_only_that_months_record(self):
+        self.set_salary(self.ada, '100000')
+        self.pay(self.ada)
+        self.pay(self.ada, month=self.prev_month)
+        this = SalaryPayment.objects.get(year=int(self.month[:4]), month=int(self.month[5:]))
+        self.client.post(self.PAY_URL, {'action': 'undo', 'payment_id': this.id, 'month': self.prev_month})
+        self.assertEqual(SalaryPayment.objects.count(), 2)                              # wrong month: ignored
+        self.client.post(self.PAY_URL, {'action': 'undo', 'payment_id': this.id, 'month': self.month})
+        self.assertEqual(SalaryPayment.objects.count(), 1)
+        self.client.post(self.PAY_URL, {'action': 'undo', 'payment_id': 'abc', 'month': self.month})
+
+    def test_garbage_month_falls_back_to_this_month(self):
+        for raw in ('', 'x', '2026-13', '2026-00', '99999-01', "2026-1'; DROP"):
+            self.assertEqual(self.client.get(self.PAY_URL, {'month': raw}).status_code, 200)
+        self.assertEqual(self.client.get(self.PAY_URL, {'month': 'zzz'}).context['month_value'], self.month)
+
+    def test_staff_who_left_still_show_in_the_month_they_were_paid(self):
+        StaffSalary.objects.create(staff=self.gone, monthly_amount=Decimal('50000'))
+        SalaryPayment.objects.create(staff=self.gone, staff_name='Gone Away', staff_id_number='STF-3',
+                                     year=int(self.prev_month[:4]), month=int(self.prev_month[5:]),
+                                     amount=Decimal('50000'), method='bank', paid_on=timezone.localdate())
+        response = self.client.get(self.PAY_URL, {'month': self.prev_month})
+        self.assertContains(response, 'Gone Away')
+        self.assertEqual(response.context['paid_total'], Decimal('50000.00'))
+
+    def test_payment_record_survives_deleting_the_staff_account(self):
+        self.set_salary(self.bala, '80000')
+        self.pay(self.bala)
+        self.bala.user.delete()
+        payment = SalaryPayment.objects.get()
+        self.assertIsNone(payment.staff)
+        self.assertEqual((payment.staff_name, payment.amount), ('Bala Musa', Decimal('80000.00')))
+
+    def test_pages_render_and_print_header_has_motto(self):
+        self.set_salary(self.ada, '100000')
+        response = self.client.get(self.PAY_URL)
+        self.assertContains(response, 'STAFF PAYROLL')
+        self.assertContains(response, 'Excellence and Service')
+        self.assertContains(response, 'Ada Obi')
+        self.assertContains(self.client.get(self.SAL_URL), '100,000.00')
+        self.assertContains(response, '100,000.00')
+        self.assertEqual(self.client.get(self.PAY_URL, {'month': self.next_month}).status_code, 200)
+
+    def test_no_salary_appears_on_any_staff_facing_page(self):
+        self.set_salary(self.ada, '123456')
+        self.client.logout()
+        self.client.force_login(self.ada.user)
+        for name in ('dashboard:staff_dashboard', 'accounts:staff_profile', 'accounts:staff_result_courses'):
+            try:
+                response = self.client.get(reverse(name), follow=True)
+            except Exception:
+                continue
+            self.assertNotContains(response, '123456')
+            self.assertNotContains(response, '123,456')

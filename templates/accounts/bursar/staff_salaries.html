@@ -1,0 +1,87 @@
+{% extends 'layout/bursar_layout.html' %}
+{% load static %}
+
+{% block title %}Staff Salaries{% endblock %}
+
+{% block layout %}
+<div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+    <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+        <div class="p-6 space-y-6">
+
+            <div class="bg-gradient-to-r from-green-600 via-emerald-600 to-teal-700 rounded-2xl p-8 text-white shadow-xl">
+                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <div>
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">Staff Salaries</h1>
+                        <p class="text-green-100 text-lg">Fixed monthly gross salary for each staff member. Visible to the bursar only.</p>
+                    </div>
+                    <div class="bg-white/20 backdrop-blur-sm rounded-xl px-4 py-3 text-right">
+                        <p class="text-xs text-green-100">Total monthly payroll</p>
+                        <p class="text-lg font-bold">&#8358;{{ total_monthly|floatformat:"2g" }}</p>
+                    </div>
+                </div>
+            </div>
+
+            {% if without_salary %}
+            <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl px-5 py-3 text-sm">
+                {{ without_salary }} staff member{{ without_salary|pluralize }} {{ without_salary|pluralize:"has,have" }} no salary set yet.
+            </div>
+            {% endif %}
+
+            <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+                <div class="bg-gray-50 px-6 py-4 border-b border-gray-200">
+                    <h2 class="text-lg font-semibold text-gray-800">Staff ({{ staff_list|length }})</h2>
+                </div>
+                <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-gray-200">
+                        <thead class="bg-gray-50">
+                            <tr>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Staff</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Staff ID</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Type</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Department</th>
+                                <th class="px-6 py-3 text-right text-xs font-medium text-gray-500 uppercase">Monthly salary</th>
+                                <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Set salary (&#8358;)</th>
+                            </tr>
+                        </thead>
+                        <tbody class="bg-white divide-y divide-gray-200">
+                            {% for st in staff_list %}
+                            <tr class="hover:bg-gray-50 transition">
+                                <td class="px-6 py-4 text-sm font-medium text-gray-900">{{ st.user.get_full_name|default:st.user.username }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ st.staff_id }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-700">{{ st.get_staff_type_display }}</td>
+                                <td class="px-6 py-4 text-sm text-gray-700">{{ st.department.name }}</td>
+                                <td class="px-6 py-4 whitespace-nowrap text-sm text-right font-semibold">
+                                    {% if st.salary %}&#8358;{{ st.salary.monthly_amount|floatformat:"2g" }}{% else %}<span class="text-gray-400">Not set</span>{% endif %}
+                                </td>
+                                <td class="px-6 py-4 whitespace-nowrap">
+                                    <form method="POST" class="flex items-center gap-2">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="staff_id" value="{{ st.id }}">
+                                        <input type="number" name="amount" step="0.01" min="0.01" required placeholder="e.g. 150000"
+                                               value="{% if st.salary %}{{ st.salary.monthly_amount|stringformat:'s' }}{% endif %}"
+                                               class="w-36 px-3 py-1.5 text-sm border border-gray-300 rounded-lg">
+                                        <button type="submit" class="px-3 py-1.5 bg-green-600 text-white text-sm font-medium rounded-lg hover:bg-green-700">Save</button>
+                                    </form>
+                                    {% if st.salary %}
+                                    <form method="POST" class="mt-1" onsubmit="return confirm('Remove this salary?');">
+                                        {% csrf_token %}
+                                        <input type="hidden" name="staff_id" value="{{ st.id }}">
+                                        <input type="hidden" name="action" value="remove">
+                                        <button type="submit" class="text-xs text-red-500 hover:text-red-700">Remove salary</button>
+                                    </form>
+                                    {% endif %}
+                                </td>
+                            </tr>
+                            {% empty %}
+                            <tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">No staff accounts yet.</td></tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <p class="text-xs text-gray-400">Changing a salary affects months not yet marked paid. Months already marked paid keep the amount they were paid.</p>
+        </div>
+    </main>
+</div>
+{% endblock %}

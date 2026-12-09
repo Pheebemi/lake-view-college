@@ -1,7 +1,10 @@
 from decimal import Decimal, InvalidOperation
 from itertools import product
 
-from django.db import transaction
+from datetime import date
+
+from django.db import transaction, IntegrityError
+from django.utils import timezone
 from django.shortcuts import render, redirect, get_object_or_404
 from django.contrib.auth import login, authenticate
 from django.contrib.auth.decorators import login_required, user_passes_test
@@ -12,7 +15,7 @@ from django_ratelimit.decorators import ratelimit
 from django.views.decorators.csrf import csrf_exempt
 
 from .models import (
-    User, BursarProfile, PaymentTransaction, FeeStructure, OtherFee,
+    User, BursarProfile, PaymentTransaction, FeeStructure, OtherFee, StaffProfile, StaffSalary, SalaryPayment,
     AcademicSession, Department, Faculty, Level, PROGRAMME_TYPE_CHOICES,
 )
 from .utils import resolve_login_username
@@ -394,3 +397,148 @@ def bursar_delete_fee_structure(request, fee_id):
         fee.delete()
         messages.success(request, f"Removed fee for {label}.")
     return redirect('accounts:bursar_fee_structure')
+
+
+# ---------------------------------------------------------------- staff salaries (bursar only)
+
+def _active_staff():
+    return StaffProfile.objects.filter(user__is_active=True).select_related('user', 'department', 'salary') \
+        .order_by('user__last_name', 'user__first_name', 'staff_id')
+
+
+@login_required
+@user_passes_test(is_bursar)
+def bursar_staff_salaries(request):
+    """Set each staff member's fixed monthly gross salary."""
+    if request.method == 'POST':
+        staff = _by_id(_active_staff(), request.POST.get('staff_id'))
+        if not staff:
+            messages.error(request, "Staff member not found.")
+            return redirect('accounts:bursar_staff_salaries')
+        name = staff.user.get_full_name() or staff.staff_id
+        if request.POST.get('action') == 'remove':
+            deleted, _ = StaffSalary.objects.filter(staff=staff).delete()
+            messages.success(request, f"Salary removed for {name}." if deleted else f"{name} had no salary set.")
+            return redirect('accounts:bursar_staff_salaries')
+        amount = _parse_amount(request.POST.get('amount'))
+        if amount is None:
+            messages.error(request, "Enter a valid monthly salary (a positive amount in Naira).")
+            return redirect('accounts:bursar_staff_salaries')
+        StaffSalary.objects.update_or_create(
+            staff=staff, defaults={'monthly_amount': amount, 'updated_by': request.user})
+        messages.success(request, f"Monthly salary for {name} set to ₦{amount:,.2f}. "
+                                  "Months already marked paid keep the amount they were paid.")
+        return redirect('accounts:bursar_staff_salaries')
+
+    staff_list = list(_active_staff())
+    with_salary = [st for st in staff_list if hasattr(st, 'salary')]
+    return render(request, 'accounts/bursar/staff_salaries.html', {
+        'staff_list': staff_list,
+        'total_monthly': sum((st.salary.monthly_amount for st in with_salary), Decimal('0.00')),
+        'without_salary': len(staff_list) - len(with_salary),
+    })
+
+
+def _parse_month(raw):
+    """'YYYY-MM' -> (year, month), or None."""
+    raw = (raw or '').strip()
+    if len(raw) == 7 and raw[4] == '-' and raw[:4].isdigit() and raw[5:].isdigit():
+        year, month = int(raw[:4]), int(raw[5:])
+        if 2000 <= year <= 2100 and 1 <= month <= 12:
+            return year, month
+    return None
+
+
+@login_required
+@user_passes_test(is_bursar)
+def bursar_payroll(request):
+    """Record that salaries for a month were paid. The system only records; it does not send money."""
+    today = timezone.localdate()
+    current = (today.year, today.month)
+    source = request.POST if request.method == 'POST' else request.GET
+    period = _parse_month(source.get('month')) or current
+    month_value = f"{period[0]:04d}-{period[1]:02d}"
+    back = f"{request.path}?month={month_value}"
+
+    if request.method == 'POST':
+        action = request.POST.get('action')
+        method = request.POST.get('method')
+        if period > current and action in ('pay', 'pay_all'):
+            messages.error(request, "You can only record salaries for the current or an earlier month.")
+            return redirect(back)
+
+        if action == 'undo':
+            pid = (request.POST.get('payment_id') or '').strip()
+            payment = SalaryPayment.objects.filter(id=int(pid), year=period[0], month=period[1]).first() \
+                if pid.isdigit() else None
+            if payment:
+                payment.delete()
+                messages.success(request, f"Payment record for {payment.staff_name} removed.")
+            else:
+                messages.error(request, "That payment record was not found.")
+            return redirect(back)
+
+        if action in ('pay', 'pay_all'):
+            if method not in dict(SalaryPayment.METHOD_CHOICES):
+                messages.error(request, "Choose how the salary was paid (bank transfer or cash).")
+                return redirect(back)
+            if action == 'pay':
+                targets = [s for s in [_by_id(_active_staff(), request.POST.get('staff_id'))] if s]
+                if not targets:
+                    messages.error(request, "Staff member not found.")
+                    return redirect(back)
+            else:
+                targets = list(_active_staff())
+            note = (request.POST.get('note') or '').strip()[:200]
+            recorded = skipped = 0
+            with transaction.atomic():
+                for staff in targets:
+                    salary = getattr(staff, 'salary', None)
+                    if not salary:
+                        skipped += 1 if action == 'pay' else 0
+                        continue
+                    try:
+                        with transaction.atomic():
+                            _, created = SalaryPayment.objects.get_or_create(
+                                staff=staff, year=period[0], month=period[1],
+                                defaults=dict(
+                                    staff_name=staff.user.get_full_name() or staff.staff_id,
+                                    staff_id_number=staff.staff_id, amount=salary.monthly_amount, method=method,
+                                    note=note, paid_on=today, recorded_by=request.user))
+                    except IntegrityError:
+                        created = False
+                    recorded += 1 if created else 0
+            if action == 'pay' and skipped:
+                messages.error(request, "Set this staff member's salary first.")
+            elif recorded:
+                messages.success(request, f"Recorded {recorded} salary payment{'s' if recorded != 1 else ''}.")
+            else:
+                messages.info(request, "Nothing to record: everyone with a salary is already marked paid.")
+            return redirect(back)
+        return redirect(back)
+
+    payments = {p.staff_id: p for p in SalaryPayment.objects.filter(year=period[0], month=period[1])}
+    rows = []
+    for staff in _active_staff():
+        payment = payments.pop(staff.id, None)
+        salary = getattr(staff, 'salary', None)
+        if salary or payment:
+            rows.append({'staff': staff, 'name': staff.user.get_full_name() or staff.staff_id,
+                         'amount': payment.amount if payment else salary.monthly_amount, 'payment': payment})
+    for payment in payments.values():      # paid that month but no longer an active staff member
+        rows.append({'staff': payment.staff, 'name': payment.staff_name, 'staff_id_number': payment.staff_id_number,
+                     'amount': payment.amount, 'payment': payment})
+    paid_total = sum((r['amount'] for r in rows if r['payment']), Decimal('0.00'))
+    outstanding_total = sum((r['amount'] for r in rows if not r['payment']), Decimal('0.00'))
+    return render(request, 'accounts/bursar/payroll.html', {
+        'rows': rows,
+        'month_value': month_value,
+        'current_month_value': f"{current[0]:04d}-{current[1]:02d}",
+        'month_label': date(period[0], period[1], 1).strftime('%B %Y'),
+        'is_future': period > current,
+        'paid_total': paid_total,
+        'outstanding_total': outstanding_total,
+        'grand_total': paid_total + outstanding_total,
+        'unpaid_count': sum(1 for r in rows if not r['payment']),
+        'methods': SalaryPayment.METHOD_CHOICES,
+    })

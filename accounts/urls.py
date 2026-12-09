@@ -67,6 +67,8 @@ urlpatterns = [
     path('bursar/application-fees/', bursar_views.bursar_application_fees, name='bursar_application_fees'),
     path('bursar/fee-structure/', bursar_views.bursar_fee_structure, name='bursar_fee_structure'),
     path('bursar/other-fees/', bursar_views.bursar_other_fees, name='bursar_other_fees'),
+    path('bursar/staff-salaries/', bursar_views.bursar_staff_salaries, name='bursar_staff_salaries'),
+    path('bursar/payroll/', bursar_views.bursar_payroll, name='bursar_payroll'),
     path('bursar/other-fees/<int:fee_id>/delete/', bursar_views.bursar_delete_other_fee, name='bursar_delete_other_fee'),
     path('bursar/fee-structure/<int:fee_id>/delete/', bursar_views.bursar_delete_fee_structure, name='bursar_delete_fee_structure'),
 ]

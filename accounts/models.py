@@ -758,6 +758,43 @@ class ResultAccessCode(models.Model):
         return self.used_at is not None
 
 
+class StaffSalary(models.Model):
+    """Fixed monthly gross salary of a staff member. Only the bursar can see or change it."""
+    staff = models.OneToOneField('StaffProfile', on_delete=models.CASCADE, related_name='salary')
+    monthly_amount = models.DecimalField(max_digits=12, decimal_places=2)
+    updated_at = models.DateTimeField(auto_now=True)
+    updated_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    def __str__(self):
+        return f"{self.staff.staff_id}: {self.monthly_amount}"
+
+
+class SalaryPayment(models.Model):
+    """Record that a staff member's salary for one month was paid (the system does not move money)."""
+    METHOD_CHOICES = (('bank', 'Bank transfer'), ('cash', 'Cash'))
+
+    staff = models.ForeignKey('StaffProfile', null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name='salary_payments')
+    # Snapshot so the record still reads correctly if the staff account is removed later.
+    staff_name = models.CharField(max_length=150)
+    staff_id_number = models.CharField(max_length=20)
+    year = models.PositiveSmallIntegerField()
+    month = models.PositiveSmallIntegerField()
+    amount = models.DecimalField(max_digits=12, decimal_places=2)
+    method = models.CharField(max_length=10, choices=METHOD_CHOICES)
+    note = models.CharField(max_length=200, blank=True)
+    paid_on = models.DateField()
+    recorded_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('staff', 'year', 'month')
+        ordering = ['-year', '-month', 'staff_name']
+
+    def __str__(self):
+        return f"{self.staff_name} {self.year}-{self.month:02d}: {self.amount}"
+
+
 class OtherFee(models.Model):
     """A fee besides school fees (e.g. Teaching Practice, Handbook), set by the bursar.
 
