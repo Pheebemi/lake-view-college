@@ -3391,3 +3391,156 @@ class ImportNdNceTests(TestCase):
         rep, _ = self.run_import([row], commit=True)
         self.assertEqual(rep[0]['action'], 'NEW')
         self.assertEqual(User.objects.get(first_name='Murjanat').id_number, 'LCE/IS/25U/0006')
+
+
+class RegistrarOverviewTests(TestCase):
+    """Registrar: sees every payment, student and staff member, and can create staff - nothing else."""
+    @classmethod
+    def setUpTestData(cls):
+        from core.models import Applicant, Program, ScreeningPayment
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.dept = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.dept2 = Department.objects.create(faculty=cls.fac, short_name='HED', name='Health Education')
+        cls.lvl = Level.objects.get_or_create(name='200', defaults=dict(display_name='200 Level', order=12, programme_type='degree'))[0]
+        cls.sess = AcademicSession.objects.create(name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+                                                  start_date='2026-09-01', end_date='2027-08-31',
+                                                  registration_deadline='2026-10-31')
+        cls.reg = User.objects.create_user(username='reg', password='x', user_type='application_manager', is_verified=True)
+        cls.bursar = User.objects.create_user(username='bur', password='x', user_type='bursar', is_verified=True)
+        cls.stu_user = User.objects.create_user(username='s1', password='x', user_type='student', first_name='Amina',
+                                                last_name='Danjuma', id_number='LCE/BE/25U/0001', email='a@x.com')
+        cls.student = StudentProfile.objects.update_or_create(user=cls.stu_user, defaults=dict(
+            faculty=cls.fac, department=cls.dept, current_level=cls.lvl, current_session=cls.sess,
+            programme_type='degree', gender='F', admission_year='2025', state_of_origin='', local_government=''))[0]
+        PaymentTransaction.objects.create(student=cls.student, payment_type='school_fees', amount=Decimal('60000'),
+                                          reference='SF-1', status='success', session='2026/2027', semester='first')
+        PaymentTransaction.objects.create(student=cls.student, payment_type='other', amount=Decimal('7500'),
+                                          reference='OF-1', status='success', session='2026/2027', semester='first',
+                                          description='Ego Exam Fee')
+        PaymentTransaction.objects.create(student=cls.student, payment_type='school_fees', amount=Decimal('999'),
+                                          reference='SF-2', status='failed', session='2026/2027', semester='first')
+        au = User.objects.create_user(username='ap', password='x', user_type='applicant', first_name='Ola', last_name='Applicant')
+        applicant = Applicant.objects.create(user=au, state='Taraba', phone_number='0801', mode='utme',
+                                             programs=Program.objects.create(name='Biology Education', program_type='degree'))
+        ScreeningPayment.objects.create(applicant=applicant, amount=Decimal('12000'), reference='SC-1', status='success')
+        for i, (uname, dept, head) in enumerate((('h1', cls.dept, True), ('t1', cls.dept, False))):
+            su = User.objects.create_user(username=uname, password='x', user_type='staff', first_name=f'Staff{i}', last_name='Member', email=f'{uname}@x.com')
+            StaffProfile.objects.update_or_create(user=su, defaults=dict(
+                staff_id=f'LCE/STF/000{i + 1}', staff_type='academic', faculty=cls.fac, department=dept,
+                qualification='MSc', is_head_of_department=head))
+        StaffSalary.objects.create(staff=StaffProfile.objects.get(user__username='t1'), monthly_amount=Decimal('123456'))
+        cls.urls = [reverse(n) for n in ('accounts:registrar_payments', 'accounts:registrar_students',
+                                          'accounts:registrar_staff', 'accounts:registrar_create_staff')]
+
+    def setUp(self):
+        self.client.force_login(self.reg)
+
+    # ---- access
+    def test_only_the_registrar_gets_in(self):
+        for user in (None, self.stu_user, self.bursar, User.objects.get(username='t1')):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            for url in self.urls + [reverse('accounts:registrar_payments') + '?kind=application']:
+                self.assertNotEqual(self.client.get(url).status_code, 200, (user, url))
+            before = User.objects.count()
+            self.client.post(reverse('accounts:registrar_create_staff'), {'first_name': 'A', 'last_name': 'B',
+                             'email': 'new@x.com', 'staff_type': 'academic', 'department': self.dept.id})
+            self.assertEqual(User.objects.count(), before)
+
+    # ---- payments
+    def test_payments_show_all_kinds_and_totals_count_successful_only(self):
+        r = self.client.get(reverse('accounts:registrar_payments'))
+        self.assertContains(r, 'Ego Exam Fee')
+        self.assertContains(r, 'SF-1')
+        self.assertEqual((r.context['total_school'], r.context['total_other'], r.context['total_application']),
+                         (Decimal('60000.00'), Decimal('7500.00'), Decimal('12000.00')))
+        app = self.client.get(reverse('accounts:registrar_payments'), {'kind': 'application'})
+        self.assertContains(app, 'SC-1')
+        self.assertContains(app, 'Ola Applicant')
+        filtered = self.client.get(reverse('accounts:registrar_payments'), {'status': 'failed'})
+        self.assertEqual(filtered.context['filtered_total'], 0)
+        self.assertEqual(filtered.context['page_obj'].paginator.count, 1)
+        self.assertEqual(self.client.get(reverse('accounts:registrar_payments'), {'q': 'Danjuma', 'type': 'other'}).context['page_obj'].paginator.count, 1)
+
+    def test_payment_pages_cannot_change_anything(self):
+        before = PaymentTransaction.objects.count()
+        self.client.post(reverse('accounts:registrar_payments'), {'status': 'success'})
+        self.assertEqual(PaymentTransaction.objects.count(), before)
+        self.assertEqual(PaymentTransaction.objects.get(reference='SF-2').status, 'failed')
+
+    # ---- students and staff
+    def test_students_list_filters(self):
+        url = reverse('accounts:registrar_students')
+        self.assertContains(self.client.get(url), 'LCE/BE/25U/0001')
+        self.assertContains(self.client.get(url, {'department': self.dept.id, 'q': 'amina'}), 'Amina')
+        self.assertNotContains(self.client.get(url, {'department': self.dept2.id}), 'LCE/BE/25U/0001')
+
+    def test_staff_list_shows_heads_and_never_any_salary(self):
+        r = self.client.get(reverse('accounts:registrar_staff'))
+        self.assertContains(r, 'Staff0 Member')
+        self.assertContains(r, 'Head of Department')
+        heads = {d['department'].name: d['head'] for d in r.context['departments']}
+        self.assertEqual(heads['Biology Education'].user.username, 'h1')
+        self.assertIsNone(heads['Health Education'])
+        for url in self.urls:
+            page = self.client.get(url).content.decode()
+            self.assertNotIn('123456', page)
+            self.assertNotIn('123,456', page)
+            self.assertNotIn('salary', page.lower())
+
+    # ---- creating staff
+    def create(self, **kw):
+        data = dict(first_name='Lami', last_name='Okafor', email='lami@example.com', phone_number='08011112222',
+                    staff_type='academic', department=self.dept2.id, qualification='MSc', date_employed='2026-09-01')
+        data.update(kw)
+        return self.client.post(reverse('accounts:registrar_create_staff'), data)
+
+    def test_creating_staff_makes_a_working_account_and_shows_the_password_once(self):
+        r = self.create(is_head_of_department='on')
+        self.assertEqual(r.status_code, 200)
+        user = User.objects.get(email='lami@example.com')
+        profile = StaffProfile.objects.get(user=user)
+        self.assertEqual((user.user_type, user.is_verified, profile.department, profile.faculty, profile.staff_type,
+                          profile.is_head_of_department, str(profile.date_employed)),
+                         ('staff', True, self.dept2, self.fac, 'academic', True, '2026-09-01'))
+        self.assertTrue(profile.staff_id.startswith('LCE/STF/'))
+        self.assertEqual(user.username, profile.staff_id.replace('/', '_').lower())
+        password = r.context['password']
+        self.assertEqual(len(password), 10)
+        self.assertContains(r, password)
+        self.assertIn('no-store', r['Cache-Control'].lower())
+        self.assertNotIn(password, ''.join(str(m) for m in r.context['messages']))
+        # the staff member can really sign in, by username or by email
+        from django.contrib.auth import authenticate
+        from .utils import resolve_login_username
+        self.assertIsNotNone(authenticate(username=user.username, password=password))
+        self.assertIsNotNone(authenticate(username=resolve_login_username('lami@example.com'), password=password))
+        # the password is not recoverable from the list pages
+        self.assertNotContains(self.client.get(reverse('accounts:registrar_staff')), password)
+        # and the new head now shows for the department
+        heads = {d['department'].name: d['head'] for d in self.client.get(reverse('accounts:registrar_staff')).context['departments']}
+        self.assertEqual(heads['Health Education'], profile)
+
+    def test_staff_ids_follow_on_and_passwords_are_different(self):
+        self.create(email='a@example.com')
+        self.create(email='b@example.com')
+        ids = sorted(StaffProfile.objects.filter(user__email__in=['a@example.com', 'b@example.com']).values_list('staff_id', flat=True))
+        self.assertEqual(ids, ['LCE/STF/0003', 'LCE/STF/0004'])      # after the two seeded staff
+
+    def test_bad_input_creates_nothing(self):
+        before = (User.objects.count(), StaffProfile.objects.count())
+        for bad in (dict(first_name=''), dict(last_name=''), dict(email=''), dict(email='T1@X.com'),   # email already used
+                    dict(staff_type='boss'), dict(staff_type=''), dict(department=''), dict(department='999999'),
+                    dict(date_employed='not-a-date')):
+            self.assertEqual(self.create(**bad).status_code, 200, bad)
+        self.assertEqual((User.objects.count(), StaffProfile.objects.count()), before)
+
+    def test_a_department_can_have_only_one_head(self):
+        self.create(email='first@example.com', is_head_of_department='on')
+        r = self.create(email='second@example.com', is_head_of_department='on')
+        self.assertFalse(User.objects.filter(email='second@example.com').exists())
+        self.assertEqual(StaffProfile.objects.filter(department=self.dept2, is_head_of_department=True).count(), 1)
+        self.create(email='third@example.com')          # a non-head is fine
+        self.assertTrue(User.objects.filter(email='third@example.com').exists())

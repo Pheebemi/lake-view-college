@@ -1,0 +1,208 @@
+"""Registrar (head of admissions) pages: see all payments, students and staff, and create staff.
+
+Everything here is read-only except creating staff. Staff salaries are bursar-only and never shown here.
+"""
+import logging
+import secrets
+from datetime import date
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required, user_passes_test
+from django.core.paginator import Paginator
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Q, Sum
+from django.shortcuts import redirect, render
+from django.views.decorators.cache import never_cache
+
+from core.models import ScreeningPayment
+from .app_manager_views import is_application_manager
+from .models import (AcademicSession, Department, Level, PaymentTransaction, StaffProfile, StudentProfile, User,
+                     PROGRAMME_TYPE_CHOICES)
+
+log = logging.getLogger(__name__)
+LOGIN = '/manager/'
+# No 0/O/1/l/I, so a password read off a screen can be typed without mistakes.
+PASSWORD_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789'
+
+
+def _registrar(view):
+    return login_required(user_passes_test(is_application_manager, login_url=LOGIN)(view))
+
+
+@_registrar
+def registrar_payments(request):
+    """Every payment: school fees, acceptance fees and other fees, or application (screening) fees."""
+    kind = 'application' if request.GET.get('kind') == 'application' else 'fees'
+    status = (request.GET.get('status') or '').strip()
+    q = (request.GET.get('q') or '').strip()
+    context = {'kind': kind, 'filter_status': status, 'search_query': q}
+
+    # Totals of money actually received (successful payments only), shown on both tabs.
+    paid = PaymentTransaction.objects.filter(status='success')
+    context['total_school'] = paid.filter(payment_type='school_fees').aggregate(t=Sum('amount'))['t'] or 0
+    context['total_other'] = paid.filter(payment_type='other').aggregate(t=Sum('amount'))['t'] or 0
+    context['total_acceptance'] = paid.filter(payment_type='acceptance_fees').aggregate(t=Sum('amount'))['t'] or 0
+    context['total_application'] = ScreeningPayment.objects.filter(status='success').aggregate(t=Sum('amount'))['t'] or 0
+
+    if kind == 'application':
+        payments = ScreeningPayment.objects.select_related('applicant__user', 'applicant__programs').order_by('-payment_date')
+        if status:
+            payments = payments.filter(status=status)
+        if q:
+            payments = payments.filter(Q(applicant__user__first_name__icontains=q) |
+                                       Q(applicant__user__last_name__icontains=q) | Q(reference__icontains=q))
+        context['statuses'] = ScreeningPayment._meta.get_field('status').choices
+    else:
+        payments = PaymentTransaction.objects.select_related('student__user', 'student__department').order_by('-payment_date')
+        ptype = (request.GET.get('type') or '').strip()
+        session = (request.GET.get('session') or '').strip()
+        if ptype:
+            payments = payments.filter(payment_type=ptype)
+        if status:
+            payments = payments.filter(status=status)
+        if session:
+            payments = payments.filter(session=session)
+        if q:
+            payments = payments.filter(Q(student__user__first_name__icontains=q) | Q(student__user__last_name__icontains=q) |
+                                       Q(student__user__id_number__icontains=q) | Q(reference__icontains=q))
+        context.update({
+            'filter_type': ptype, 'filter_session': session,
+            'payment_types': PaymentTransaction.PAYMENT_TYPES, 'statuses': PaymentTransaction.PAYMENT_STATUS,
+            'sessions': PaymentTransaction.objects.values_list('session', flat=True).distinct().order_by('-session'),
+        })
+    context['filtered_total'] = payments.filter(status='success').aggregate(t=Sum('amount'))['t'] or 0
+    page_obj = Paginator(payments, 30).get_page(request.GET.get('page'))
+    context['page_obj'] = page_obj
+    qs = request.GET.copy()
+    qs.pop('page', None)
+    context['filter_qs'] = qs.urlencode()
+    return render(request, 'app_manager/payments.html', context)
+
+
+@_registrar
+def registrar_students(request):
+    """All students, read-only, with filters."""
+    f = {k: (request.GET.get(k) or '').strip() for k in ('department', 'level', 'programme', 'session', 'q')}
+    students = StudentProfile.objects.select_related('user', 'department', 'current_level', 'current_session')
+    if f['department'].isdigit():
+        students = students.filter(department_id=f['department'])
+    if f['level'].isdigit():
+        students = students.filter(current_level_id=f['level'])
+    if f['programme'] in dict(PROGRAMME_TYPE_CHOICES):
+        students = students.filter(programme_type=f['programme'])
+    if f['session'].isdigit():
+        students = students.filter(current_session_id=f['session'])
+    if f['q']:
+        students = students.filter(Q(user__first_name__icontains=f['q']) | Q(user__last_name__icontains=f['q']) |
+                                   Q(user__id_number__icontains=f['q']) | Q(user__email__icontains=f['q']))
+    students = students.order_by('department__name', 'current_level__order', 'user__last_name', 'user__first_name')
+    qs = request.GET.copy()
+    qs.pop('page', None)
+    return render(request, 'app_manager/students.html', {
+        'page_obj': Paginator(students, 50).get_page(request.GET.get('page')),
+        'filters': f, 'filter_qs': qs.urlencode(),
+        'departments': Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN')
+                                         .order_by('name'),
+        'levels': Level.objects.exclude(name__startswith='APP_').order_by('order'),
+        'sessions': AcademicSession.objects.order_by('-start_year'),
+        'programmes': PROGRAMME_TYPE_CHOICES,
+        'total': students.count(),
+    })
+
+
+@_registrar
+def registrar_staff(request):
+    """All staff, and the head of each department."""
+    q = (request.GET.get('q') or '').strip()
+    staff = StaffProfile.objects.filter(user__is_active=True).select_related('user', 'department', 'faculty')
+    if q:
+        staff = staff.filter(Q(user__first_name__icontains=q) | Q(user__last_name__icontains=q) |
+                             Q(staff_id__icontains=q) | Q(user__email__icontains=q))
+    staff = staff.order_by('department__name', '-is_head_of_department', 'user__last_name', 'user__first_name')
+    heads = {s.department_id: s for s in StaffProfile.objects.filter(is_head_of_department=True, user__is_active=True)
+             .select_related('user')}
+    departments = [{'department': d, 'head': heads.get(d.id)} for d in
+                   Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN')
+                   .select_related('faculty').order_by('faculty__name', 'name')]
+    return render(request, 'app_manager/staff.html', {
+        'staff': staff, 'search_query': q, 'departments': departments,
+        'with_head': sum(1 for d in departments if d['head']),
+    })
+
+
+def _next_staff_id():
+    """LCE/STF/0001, 0002 ... the next unused number."""
+    highest = 0
+    for existing in StaffProfile.objects.filter(staff_id__istartswith='LCE/STF/').values_list('staff_id', flat=True):
+        tail = existing.rsplit('/', 1)[-1]
+        if tail.isdigit():
+            highest = max(highest, int(tail))
+    return f"LCE/STF/{highest + 1:04d}"
+
+
+@_registrar
+@never_cache
+def registrar_create_staff(request):
+    """Create a staff account. The temporary password is shown once on the page that follows and is never stored."""
+    departments = Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN') \
+        .select_related('faculty').order_by('faculty__name', 'name')
+    form = {k: (request.POST.get(k) or '').strip() for k in
+            ('first_name', 'last_name', 'email', 'phone_number', 'staff_type', 'department', 'qualification',
+             'date_employed')}
+    form['is_head'] = request.POST.get('is_head_of_department') == 'on'
+
+    if request.method == 'POST':
+        errors = []
+        for field, label in (('first_name', 'First name'), ('last_name', 'Last name'), ('email', 'Email'),
+                             ('staff_type', 'Staff type'), ('department', 'Department')):
+            if not form[field]:
+                errors.append(f"{label} is required.")
+        department = departments.filter(id=form['department']).first() if form['department'].isdigit() else None
+        if form['department'] and not department:
+            errors.append("Choose a valid department.")
+        if form['staff_type'] and form['staff_type'] not in dict(StaffProfile.STAFF_TYPE_CHOICES):
+            errors.append("Choose a valid staff type.")
+        if form['email'] and User.objects.filter(email__iexact=form['email']).exists():
+            errors.append(f"An account with the email {form['email']} already exists.")
+        employed = None
+        if form['date_employed']:
+            try:
+                employed = date.fromisoformat(form['date_employed'])
+            except ValueError:
+                errors.append("Enter the date employed as a valid date.")
+        if form['is_head'] and department and StaffProfile.objects.filter(
+                department=department, is_head_of_department=True, user__is_active=True).exists():
+            head = StaffProfile.objects.filter(department=department, is_head_of_department=True).first()
+            errors.append(f"{department.name} already has a head of department ({head.user.get_full_name() or head.staff_id}).")
+        if not errors:
+            password = ''.join(secrets.choice(PASSWORD_ALPHABET) for _ in range(10))
+            for attempt in range(5):
+                try:
+                    with transaction.atomic():
+                        staff_id = _next_staff_id()
+                        user = User(username=staff_id.replace('/', '_').lower(), first_name=form['first_name'],
+                                    last_name=form['last_name'], email=form['email'],
+                                    phone_number=form['phone_number'][:15], user_type='staff', is_verified=True)
+                        user.set_password(password)
+                        user.save()
+                        StaffProfile.objects.update_or_create(user=user, defaults=dict(
+                            staff_id=staff_id, staff_type=form['staff_type'], faculty=department.faculty,
+                            department=department, qualification=form['qualification'][:100],
+                            date_employed=employed, is_head_of_department=form['is_head']))
+                    break
+                except IntegrityError:
+                    if attempt == 4:
+                        log.exception("Creating staff failed")
+                        messages.error(request, "Could not create the staff account. Nothing was saved; try again.")
+                        errors = ['failed']
+                        break
+            if not errors:
+                return render(request, 'app_manager/staff_created.html', {
+                    'staff_user': user, 'staff_id': staff_id, 'password': password, 'department': department,
+                    'is_head': form['is_head']})
+        for error in errors:
+            if error != 'failed':
+                messages.error(request, error)
+
+    return render(request, 'app_manager/create_staff.html', {
+        'form': form, 'departments': departments, 'staff_types': StaffProfile.STAFF_TYPE_CHOICES})

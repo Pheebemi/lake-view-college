@@ -69,6 +69,30 @@
                         </a>
                     </li>
 
+                    <li class="sidebar-item">
+                        <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-blue-500 {% if request.resolver_match.url_name == 'registrar_payments' %}bg-blue-100 text-blue-800{% endif %}"
+                            href="{% url 'accounts:registrar_payments' %}">
+                            <i class="ti ti-report-money text-xl"></i>
+                            <span>Payments</span>
+                        </a>
+                    </li>
+
+                    <li class="sidebar-item">
+                        <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-blue-500 {% if request.resolver_match.url_name == 'registrar_students' %}bg-blue-100 text-blue-800{% endif %}"
+                            href="{% url 'accounts:registrar_students' %}">
+                            <i class="ti ti-school text-xl"></i>
+                            <span>Students</span>
+                        </a>
+                    </li>
+
+                    <li class="sidebar-item">
+                        <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-blue-500 {% if 'registrar_staff' in request.resolver_match.url_name or request.resolver_match.url_name == 'registrar_create_staff' %}bg-blue-100 text-blue-800{% endif %}"
+                            href="{% url 'accounts:registrar_staff' %}">
+                            <i class="ti ti-users-group text-xl"></i>
+                            <span>Staff</span>
+                        </a>
+                    </li>
+
                     <li class="sidebar-item mt-6 border-t pt-4">
                         <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-red-500 text-red-600"
                             href="{% url 'accounts:logout' %}">

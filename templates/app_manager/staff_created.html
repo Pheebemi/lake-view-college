@@ -1,0 +1,25 @@
+{% extends 'app_manager/base.html' %}
+
+{% block title %}Staff Created{% endblock %}
+{% block page_title %}Staff Created{% endblock %}
+
+{% block manager_content %}
+<div class="space-y-6 max-w-2xl">
+    <div class="bg-white rounded-2xl shadow-md border border-green-200 p-6 space-y-4">
+        <p class="text-lg font-semibold text-gray-900"><i class="ti ti-circle-check text-green-600 mr-1"></i>{{ staff_user.get_full_name }} is now staff in {{ department.name }}{% if is_head %} (Head of Department){% endif %}.</p>
+        <dl class="grid grid-cols-3 gap-y-3 text-sm">
+            <dt class="text-gray-500">Staff ID</dt><dd class="col-span-2 font-mono font-semibold">{{ staff_id }}</dd>
+            <dt class="text-gray-500">Username</dt><dd class="col-span-2 font-mono font-semibold">{{ staff_user.username }}</dd>
+            <dt class="text-gray-500">Email</dt><dd class="col-span-2 font-semibold">{{ staff_user.email }}</dd>
+            <dt class="text-gray-500">Temporary password</dt><dd class="col-span-2 font-mono text-lg font-bold text-red-700">{{ password }}</dd>
+        </dl>
+        <div class="bg-amber-50 border border-amber-200 text-amber-800 rounded-xl p-4 text-sm">
+            This password is shown <strong>only now</strong> and is not stored anywhere readable. Write it down and give it to the staff member, who signs in at <span class="font-mono">/staff/</span> and should change it straight away from <em>Change Password</em>. If it is lost, an administrator must reset it.
+        </div>
+        <div class="flex gap-3">
+            <a href="{% url 'accounts:registrar_create_staff' %}" class="px-5 py-2.5 bg-green-600 text-white text-sm font-semibold rounded-lg hover:bg-green-700">Create another</a>
+            <a href="{% url 'accounts:registrar_staff' %}" class="px-5 py-2.5 bg-white border border-gray-300 text-gray-700 text-sm font-semibold rounded-lg hover:bg-gray-50">Back to staff</a>
+        </div>
+    </div>
+</div>
+{% endblock %}

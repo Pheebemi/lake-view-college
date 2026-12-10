@@ -1,0 +1,57 @@
+{% extends 'app_manager/base.html' %}
+
+{% block title %}Staff{% endblock %}
+{% block page_title %}Staff{% endblock %}
+
+{% block manager_content %}
+<div class="space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <form method="GET" class="flex gap-2">
+            <input type="text" name="q" value="{{ search_query }}" placeholder="Search name, staff ID or email" class="px-3 py-2 text-sm border border-gray-300 rounded-lg w-72">
+            <button type="submit" class="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-lg hover:bg-blue-700">Search</button>
+        </form>
+        <a href="{% url 'accounts:registrar_create_staff' %}" class="inline-flex items-center px-5 py-2.5 bg-green-600 text-white text-sm font-semibold rounded-lg hover:bg-green-700"><i class="ti ti-user-plus mr-2"></i>Create staff</a>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+        <div class="bg-gray-50 px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-gray-800">Heads of Department</h2>
+            <span class="text-sm text-gray-500">{{ with_head }} of {{ departments|length }} departments have a head</span>
+        </div>
+        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-px bg-gray-100">
+            {% for row in departments %}
+            <div class="bg-white p-4">
+                <p class="text-xs text-gray-500">{{ row.department.name }}</p>
+                {% if row.head %}<p class="font-semibold text-gray-900">{{ row.head.user.get_full_name|default:row.head.staff_id }}</p><p class="text-xs text-gray-500">{{ row.head.staff_id }}</p>
+                {% else %}<p class="text-sm text-gray-400">No head set</p>{% endif %}
+            </div>
+            {% endfor %}
+        </div>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+        <div class="bg-gray-50 px-6 py-4 border-b border-gray-200"><h2 class="text-lg font-semibold text-gray-800">All staff ({{ staff|length }})</h2></div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200 text-sm">
+                <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                    <tr><th class="px-4 py-3 text-left">Staff</th><th class="px-4 py-3 text-left">Staff ID</th><th class="px-4 py-3 text-left">Type</th><th class="px-4 py-3 text-left">Department</th><th class="px-4 py-3 text-left">Role</th><th class="px-4 py-3 text-left">Contact</th></tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for s in staff %}
+                    <tr class="hover:bg-gray-50">
+                        <td class="px-4 py-3 font-medium text-gray-900">{{ s.user.get_full_name|default:s.user.username }}</td>
+                        <td class="px-4 py-3 font-mono text-xs text-gray-700">{{ s.staff_id }}</td>
+                        <td class="px-4 py-3 text-gray-700">{{ s.get_staff_type_display }}</td>
+                        <td class="px-4 py-3 text-gray-700">{{ s.department.name }}</td>
+                        <td class="px-4 py-3">{% if s.is_head_of_department %}<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-yellow-100 text-yellow-800">Head of Department</span>{% else %}<span class="text-gray-500">Staff</span>{% endif %}</td>
+                        <td class="px-4 py-3 text-xs text-gray-500">{{ s.user.email }}{% if s.user.phone_number %}<br>{{ s.user.phone_number }}{% endif %}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">No staff found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+{% endblock %}

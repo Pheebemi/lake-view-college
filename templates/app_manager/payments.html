@@ -1,0 +1,108 @@
+{% extends 'app_manager/base.html' %}
+
+{% block title %}Payments{% endblock %}
+{% block page_title %}Payments{% endblock %}
+
+{% block manager_content %}
+<div class="space-y-6">
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Application fees</div><div class="text-xl font-bold text-gray-900">&#8358;{{ total_application|floatformat:"2g" }}</div></div>
+        <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">School fees</div><div class="text-xl font-bold text-gray-900">&#8358;{{ total_school|floatformat:"2g" }}</div></div>
+        <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Other fees</div><div class="text-xl font-bold text-gray-900">&#8358;{{ total_other|floatformat:"2g" }}</div></div>
+        <div class="bg-white rounded-2xl shadow-md p-5"><div class="text-sm text-gray-500">Acceptance fees</div><div class="text-xl font-bold text-gray-900">&#8358;{{ total_acceptance|floatformat:"2g" }}</div></div>
+    </div>
+    <p class="text-xs text-gray-400 -mt-3">Totals count successful payments only. This page is for viewing; payments are managed by the bursar.</p>
+
+    <div class="flex gap-2">
+        <a href="?kind=fees" class="px-4 py-2 rounded-lg text-sm font-semibold {% if kind == 'fees' %}bg-blue-600 text-white{% else %}bg-white text-gray-700 border border-gray-200{% endif %}">School &amp; other fees</a>
+        <a href="?kind=application" class="px-4 py-2 rounded-lg text-sm font-semibold {% if kind == 'application' %}bg-blue-600 text-white{% else %}bg-white text-gray-700 border border-gray-200{% endif %}">Application fees</a>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-5">
+        <form method="GET" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <input type="hidden" name="kind" value="{{ kind }}">
+            {% if kind == 'fees' %}
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Type</label>
+                <select name="type" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">All types</option>
+                    {% for value, label in payment_types %}<option value="{{ value }}" {% if filter_type == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            {% endif %}
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Status</label>
+                <select name="status" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">All statuses</option>
+                    {% for value, label in statuses %}<option value="{{ value }}" {% if filter_status == value %}selected{% endif %}>{{ label }}</option>{% endfor %}
+                </select>
+            </div>
+            {% if kind == 'fees' %}
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Session</label>
+                <select name="session" class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg bg-white">
+                    <option value="">All sessions</option>
+                    {% for s in sessions %}<option value="{{ s }}" {% if filter_session == s %}selected{% endif %}>{{ s }}</option>{% endfor %}
+                </select>
+            </div>
+            {% endif %}
+            <div>
+                <label class="block text-xs font-medium text-gray-500 mb-1">Search</label>
+                <input type="text" name="q" value="{{ search_query }}" placeholder="Name, ID, reference..." class="w-full px-3 py-2 text-sm border border-gray-300 rounded-lg">
+            </div>
+            <button type="submit" class="px-4 py-2 bg-blue-600 text-white text-sm font-semibold rounded-lg hover:bg-blue-700">Filter</button>
+        </form>
+    </div>
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+        <div class="bg-gray-50 px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+            <h2 class="text-lg font-semibold text-gray-800">{{ page_obj.paginator.count }} payment{{ page_obj.paginator.count|pluralize }}</h2>
+            <span class="text-sm text-gray-500">Successful in this list: &#8358;{{ filtered_total|floatformat:"2g" }}</span>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200 text-sm">
+                <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                    <tr>
+                        <th class="px-4 py-3 text-left">{% if kind == 'fees' %}Student{% else %}Applicant{% endif %}</th>
+                        {% if kind == 'fees' %}<th class="px-4 py-3 text-left">For</th><th class="px-4 py-3 text-left">Session</th>{% else %}<th class="px-4 py-3 text-left">Programme</th>{% endif %}
+                        <th class="px-4 py-3 text-right">Amount</th>
+                        <th class="px-4 py-3 text-left">Status</th>
+                        <th class="px-4 py-3 text-left">Date</th>
+                        <th class="px-4 py-3 text-left">Reference</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for p in page_obj %}
+                    <tr class="hover:bg-gray-50">
+                        {% if kind == 'fees' %}
+                        <td class="px-4 py-3"><div class="font-medium text-gray-900">{{ p.student.user.get_full_name }}</div><div class="text-xs text-gray-500">{{ p.student.user.id_number }} &bull; {{ p.student.department.short_name }}</div></td>
+                        <td class="px-4 py-3 text-gray-700">{{ p.display_name }}</td>
+                        <td class="px-4 py-3 text-gray-700">{{ p.session }}</td>
+                        {% else %}
+                        <td class="px-4 py-3"><div class="font-medium text-gray-900">{{ p.applicant.user.get_full_name }}</div><div class="text-xs text-gray-500">{{ p.applicant.user.email }}</div></td>
+                        <td class="px-4 py-3 text-gray-700">{{ p.applicant.programs.name|default:"-" }}</td>
+                        {% endif %}
+                        <td class="px-4 py-3 text-right font-semibold">&#8358;{{ p.amount|floatformat:"2g" }}</td>
+                        <td class="px-4 py-3"><span class="px-2.5 py-1 text-xs font-semibold rounded-full {% if p.status == 'success' %}bg-green-100 text-green-800{% elif p.status == 'failed' %}bg-red-100 text-red-700{% else %}bg-amber-100 text-amber-800{% endif %}">{{ p.get_status_display }}</span></td>
+                        <td class="px-4 py-3 whitespace-nowrap text-gray-600">{{ p.payment_date|date:"d M Y, H:i" }}</td>
+                        <td class="px-4 py-3 text-xs text-gray-500 font-mono">{{ p.reference }}</td>
+                    </tr>
+                    {% empty %}
+                    <tr><td colspan="7" class="px-6 py-12 text-center text-gray-500">No payments found.</td></tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    {% if page_obj.paginator.num_pages > 1 %}
+    <div class="flex items-center justify-between">
+        <p class="text-sm text-gray-600">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</p>
+        <div class="flex gap-2">
+            {% if page_obj.has_previous %}<a href="?{{ filter_qs }}&page={{ page_obj.previous_page_number }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Previous</a>{% endif %}
+            {% if page_obj.has_next %}<a href="?{{ filter_qs }}&page={{ page_obj.next_page_number }}" class="px-3 py-1.5 text-sm bg-white border border-gray-300 rounded-lg hover:bg-gray-50">Next</a>{% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
