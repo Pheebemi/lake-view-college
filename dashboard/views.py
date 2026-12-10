@@ -18,7 +18,7 @@ def student_dashboard(request):
     
     # Check if profile is complete
     if not profile.is_profile_complete:
-        messages.warning(request, "Please update your profile information to continue to your dashboard.")
+        messages.warning(request, "Please check your details and complete anything missing to continue to your dashboard.")
         return redirect('accounts:edit_student_profile')
 
     # Get current academic session

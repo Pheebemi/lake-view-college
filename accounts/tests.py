@@ -3170,3 +3170,127 @@ class HodCreateStudentSwitchTests(TestCase):
     def test_exam_officer_can_still_create_students(self):
         self.client.force_login(self.eo)
         self.assertEqual(self.client.get(reverse('accounts:exam_officer_create_student')).status_code, 200)
+
+
+class StudentNameLockTests(TestCase):
+    """A student's name (and other record fields) can only be changed by the exam officer - on screen or by API."""
+    API_USER = '/api/accounts/profile/'
+    API_STUDENT = '/api/accounts/student-profile/'
+    API_STAFF = '/api/accounts/staff-profile/'
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.dept = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.lvl = Level.objects.get_or_create(name='200', defaults=dict(display_name='200 Level', order=12, programme_type='degree'))[0]
+        cls.lvl2 = Level.objects.get_or_create(name='300', defaults=dict(display_name='300 Level', order=13, programme_type='degree'))[0]
+        cls.user = User.objects.create_user(username='stu', password='x', user_type='student', first_name='Amina',
+                                            last_name='Danjuma', id_number='LCE/BE/25U/0001', email='amina@example.com',
+                                            phone_number='08011112222', is_verified=True)
+        StudentProfile.objects.update_or_create(user=cls.user, defaults=dict(
+            faculty=cls.fac, department=cls.dept, current_level=cls.lvl, programme_type='degree', gender='F',
+            admission_year='2025', program='BEd', cgpa=Decimal('2.50'), state_of_origin='Taraba',
+            local_government='Jalingo', permanent_address='Jalingo'))
+        su = User.objects.create_user(username='lect', password='x', user_type='staff', first_name='Lect', last_name='Urer')
+        StaffProfile.objects.update_or_create(user=su, defaults=dict(
+            staff_id='L1', staff_type='academic', faculty=cls.fac, department=cls.dept, qualification='MSc',
+            is_head_of_department=False))
+        cls.staff_user = su
+
+    def setUp(self):
+        self.client.force_login(self.user)
+
+    def fresh(self):
+        self.user.refresh_from_db()
+        return self.user, StudentProfile.objects.get(user=self.user)
+
+    def full_form(self, **kw):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        gif = (b'GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff!\xf9\x04\x01\x00\x00\x00\x00,'
+               b'\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;')
+        data = dict(email='amina@example.com', phone_number='08011112222', date_of_birth='2005-01-02', gender='F',
+                    state_of_origin='Taraba', local_government='Jalingo', permanent_address='Mile Six, Jalingo',
+                    profile_picture=SimpleUploadedFile('me.gif', gif, content_type='image/gif'))
+        data.update(kw)
+        return data
+
+    # ---------- the screen ----------
+    def test_screen_shows_the_name_but_cannot_edit_it(self):
+        response = self.client.get(reverse('accounts:edit_student_profile'))
+        html = response.content.decode()
+        self.assertContains(response, 'Amina')
+        self.assertContains(response, 'Danjuma')
+        self.assertNotIn('name="first_name"', html)
+        self.assertNotIn('name="last_name"', html)
+        self.assertContains(response, 'exam officer')
+
+    def test_posted_names_are_ignored_and_names_are_not_required(self):
+        import tempfile
+        with override_settings(MEDIA_ROOT=tempfile.mkdtemp()):
+            self.client.post(reverse('accounts:edit_student_profile'),
+                             self.full_form(first_name='Hacker', last_name='Changed', phone_number='08099998888'))
+        user, profile = self.fresh()
+        self.assertEqual((user.first_name, user.last_name), ('Amina', 'Danjuma'))        # name untouched
+        self.assertEqual(user.phone_number, '08099998888')                                # the rest still saved
+        self.assertEqual(profile.permanent_address, 'Mile Six, Jalingo')
+
+    # ---------- the API cannot be used to get round it ----------
+    def patch(self, url, data):
+        return self.client.patch(url, data, content_type='application/json')
+
+    def test_api_cannot_change_a_students_name(self):
+        for field in ('first_name', 'last_name'):
+            self.assertEqual(self.patch(self.API_USER, {field: 'Changed'}).status_code, 400, field)
+        user, _ = self.fresh()
+        self.assertEqual((user.first_name, user.last_name), ('Amina', 'Danjuma'))
+
+    def test_api_cannot_change_account_type_id_or_username(self):
+        for data in ({'user_type': 'bursar'}, {'user_type': 'admin'}, {'is_verified': False},
+                     {'id_number': 'LCE/BE/25U/0002'}, {'username': 'someone_else'}):
+            self.assertEqual(self.patch(self.API_USER, data).status_code, 400, data)
+        user, _ = self.fresh()
+        self.assertEqual((user.user_type, user.is_verified, user.id_number, user.username),
+                         ('student', True, 'LCE/BE/25U/0001', 'stu'))
+        # and a student still cannot reach the bursar pages
+        self.assertNotEqual(self.client.get(reverse('accounts:bursar_dashboard')).status_code, 200)
+
+    def test_api_cannot_change_level_cgpa_year_or_program(self):
+        self.patch(self.API_STUDENT, {'cgpa': '5.00', 'current_level': self.lvl2.id, 'admission_year': '2020',
+                                      'program': 'BSc', 'current_semester': 'second'})
+        _, profile = self.fresh()
+        self.assertEqual((profile.cgpa, profile.current_level, profile.admission_year, profile.program,
+                          profile.current_semester), (Decimal('2.50'), self.lvl, '2025', 'BEd', 'first'))
+
+    def test_api_still_allows_contact_details_and_personal_details(self):
+        self.assertEqual(self.patch(self.API_USER, {'email': 'new@example.com', 'phone_number': '08033334444'}).status_code, 200)
+        self.assertEqual(self.patch(self.API_STUDENT, {'permanent_address': 'New address', 'gender': 'F'}).status_code, 200)
+        user, profile = self.fresh()
+        self.assertEqual((user.email, user.phone_number, profile.permanent_address),
+                         ('new@example.com', '08033334444', 'New address'))
+
+    def test_sending_the_unchanged_name_back_is_fine(self):
+        self.assertEqual(self.patch(self.API_USER, {'first_name': 'Amina', 'last_name': 'Danjuma',
+                                                    'email': 'amina2@example.com'}).status_code, 200)
+
+    def test_api_cannot_make_a_staff_member_head_of_department(self):
+        self.client.force_login(self.staff_user)
+        self.patch(self.API_STAFF, {'is_head_of_department': True, 'staff_type': 'non_academic', 'staff_id': 'X9'})
+        staff = StaffProfile.objects.get(user=self.staff_user)
+        self.assertEqual((staff.is_head_of_department, staff.staff_type, staff.staff_id), (False, 'academic', 'L1'))
+        self.assertEqual(self.patch(self.API_USER, {'user_type': 'admin'}).status_code, 400)
+        self.assertEqual(User.objects.get(pk=self.staff_user.pk).user_type, 'staff')
+
+    def test_exam_officer_can_still_change_a_name(self):
+        officer = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer, defaults=dict(staff_id='E1', can_manage_degree=True))
+        self.client.force_login(officer)
+        student = StudentProfile.objects.get(user=self.user)
+        session = AcademicSession.objects.create(name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+                                                 start_date='2026-09-01', end_date='2027-08-31',
+                                                 registration_deadline='2026-10-31')
+        response = self.client.post(reverse('accounts:exam_officer_edit_student', args=[student.id]), dict(
+            first_name='Amina', last_name='Danjuma-Bello', email='amina@example.com', id_number='LCE/BE/25U/0001',
+            gender='F', department=self.dept.id, level=self.lvl.id, admission_year='2025', session=session.id))
+        self.user.refresh_from_db()
+        self.assertEqual(self.user.last_name, 'Danjuma-Bello')

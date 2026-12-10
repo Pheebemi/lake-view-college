@@ -15,6 +15,20 @@ class UserSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['date_joined']
 
+    # Account type, verification, ID and username are never changed through the API, and a student's
+    # name can only be changed by the exam officer. Sending the current value back is accepted.
+    LOCKED = ('user_type', 'is_verified', 'id_number', 'username')
+    LOCKED_FOR_STUDENTS = ('first_name', 'last_name')
+
+    def validate(self, attrs):
+        if self.instance is not None:
+            locked = self.LOCKED + (self.LOCKED_FOR_STUDENTS if self.instance.user_type == 'student' else ())
+            errors = {f: ["This cannot be changed here."] for f in locked
+                      if f in attrs and attrs[f] != getattr(self.instance, f)}
+            if errors:
+                raise serializers.ValidationError(errors)
+        return attrs
+
 
 class FacultySerializer(serializers.ModelSerializer):
     class Meta:
@@ -42,6 +56,8 @@ class StudentProfileSerializer(serializers.ModelSerializer):
             'program', 'admission_year', 'current_level', 'current_semester',
             'permanent_address', 'state_of_origin', 'local_government', 'cgpa'
         ]
+        # Set by the school, never by the student.
+        read_only_fields = ['program', 'admission_year', 'current_level', 'current_semester', 'cgpa']
 
 
 class StaffProfileSerializer(serializers.ModelSerializer):
@@ -55,6 +71,8 @@ class StaffProfileSerializer(serializers.ModelSerializer):
             'id', 'user', 'staff_id', 'staff_type', 'faculty', 'department',
             'qualification', 'date_employed', 'is_head_of_department'
         ]
+        # Set by the school, never by the staff member.
+        read_only_fields = ['staff_id', 'staff_type', 'date_employed', 'is_head_of_department']
 
 
 class CourseOfferingSerializer(serializers.ModelSerializer):

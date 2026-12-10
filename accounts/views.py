@@ -129,8 +129,7 @@ def edit_student_profile(request):
     
     if request.method == 'POST':
         # Get form data
-        first_name = request.POST.get('first_name')
-        last_name = request.POST.get('last_name')
+        # The name is not editable here: only the exam officer can change it.
         email = request.POST.get('email')
         phone_number = request.POST.get('phone_number')
         date_of_birth = request.POST.get('date_of_birth')
@@ -142,7 +141,7 @@ def edit_student_profile(request):
         profile_picture = request.FILES.get('profile_picture')
 
         # Validate required fields
-        if not all([first_name, last_name, email, phone_number, date_of_birth, gender, state_of_origin, local_government, permanent_address]):
+        if not all([email, phone_number, date_of_birth, gender, state_of_origin, local_government, permanent_address]):
             messages.error(request, 'All fields are required. Please fill in all information.')
             return redirect('accounts:edit_student_profile')
 
@@ -159,8 +158,6 @@ def edit_student_profile(request):
                 return redirect('accounts:edit_student_profile')
             user.profile_picture = profile_picture
         
-        user.first_name = first_name
-        user.last_name = last_name
         user.email = email
         user.phone_number = phone_number
         
