@@ -3692,3 +3692,75 @@ class RegistrarResultsTests(TestCase):
         r = self.client.get(reverse('accounts:exam_officer_results_sheet'),
                             {'session': self.s2.id, 'department': self.dept.id, 'level': self.nce2.id})
         self.assertEqual(r.context['student_results'][0]['remark'], 'Carry over')
+
+
+class RegistrarGpaTests(TestCase):
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.reg = User.objects.create_user(username='reg', password='x', user_type='application_manager', is_verified=True)
+        cls.url = reverse('accounts:registrar_gpa')
+
+    def setUp(self):
+        self.client.force_login(self.reg)
+
+    def seeded(self):
+        self.seed_three_semesters()
+        for course in Course.objects.all():
+            recalculate_gpas(course, course.academic_session)
+
+    def test_shows_gpa_cgpa_class_and_remark(self):
+        self.seeded()
+        r = self.client.get(self.url, {'session': self.s2.id})
+        row = r.context['rows'][0]
+        self.assertEqual(row['remark'], 'Carry over')                       # BED212 failed in 2025/2026
+        self.assertEqual(str(row['cgpa']), str(SemesterGPA.objects.get(student=self.student, academic_session=self.s2).cgpa))
+        self.assertContains(r, 'Carry over')
+        self.assertContains(r, row['latest_record'].get_classification())
+        past = self.client.get(self.url, {'session': self.s1.id}).context['rows'][0]
+        self.assertEqual((past['remark'], past['first_semester'] is not None, past['second_semester'] is not None),
+                         ('Pass', True, True))
+
+    def test_filters_and_any_department(self):
+        self.seeded()
+        ok = self.client.get(self.url, {'session': self.s2.id, 'department': self.dept.id, 'level': self.nce2.id})
+        self.assertEqual(len(ok.context['rows']), 1)
+        other = Department.objects.create(faculty=self.faculty, short_name='XXX', name='Other Dept')
+        self.assertEqual(len(self.client.get(self.url, {'session': self.s2.id, 'department': other.id}).context['rows']), 0)
+        self.assertEqual(len(self.client.get(self.url, {'session': self.s2.id, 'level': self.nce1.id}).context['rows']), 0)
+
+    def test_view_only_and_registrar_only_and_never_course_scores(self):
+        self.seeded()
+        before = SemesterGPA.objects.count()
+        self.client.post(self.url, {'session': self.s2.id})
+        self.assertEqual(SemesterGPA.objects.count(), before)
+        import re
+        text = re.sub(r'<[^>]+>', ' ', re.sub(r'<(script|style).*?</\1>', ' ', self.client.get(self.url, {'session': self.s2.id}).content.decode(), flags=re.S))
+        for score in ('62', '90', '25', '35'):
+            self.assertIsNone(re.search(rf'\b{score}(\.0)?\b', text), score)
+        stu = User.objects.create_user(username='stu', password='x', user_type='student')
+        for user in (None, stu, User.objects.create_user(username='bur', password='x', user_type='bursar')):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            self.assertNotEqual(self.client.get(self.url).status_code, 200)
+
+    def test_bad_filters_and_print_header(self):
+        self.seeded()
+        for params in ({}, {'session': 'x', 'department': 'y', 'level': 'z'}, {'session': '99999'}):
+            self.assertEqual(self.client.get(self.url, params).status_code, 200, params)
+        page = self.client.get(self.url, {'session': self.s2.id})
+        self.assertContains(page, 'ACADEMIC PERFORMANCE REPORT')
+        self.assertContains(page, 'Excellence and Service')
+
+    def test_exam_officer_gpa_page_unchanged(self):
+        self.seeded()
+        officer = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer, defaults=dict(staff_id='E1', can_manage_nce=True))
+        self.client.force_login(officer)
+        r = self.client.get(reverse('accounts:exam_officer_student_gpas'), {'session': self.s2.id, 'level': self.nce2.id})
+        self.assertEqual(r.context['student_gpas'][self.student.id]['remark'], 'Carry over')

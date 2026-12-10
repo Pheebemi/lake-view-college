@@ -18,7 +18,7 @@ from .models import (
 )
 from .utils import resolve_login_username
 from .feature_flags import require_staff_result_upload
-from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids, results_sheet_rows
+from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids, results_sheet_rows, gpa_sheet_rows
 
 
 def is_exam_officer(user):
@@ -308,54 +308,7 @@ def view_student_gpas(request):
     else:
         selected_session = current_session
 
-    # Get all SemesterGPA records for the selected session
-    gpa_records = SemesterGPA.objects.filter(
-        academic_session=selected_session,
-        student__programme_type__in=assigned_types
-    ).select_related(
-        'student__user', 'student__department', 'student__current_level',
-        'level', 'academic_session'
-    ).order_by('student__department__name', 'student__user__last_name')
-
-    if filter_level:
-        gpa_records = gpa_records.filter(level_id=filter_level)
-
-    if filter_department:
-        gpa_records = gpa_records.filter(student__department_id=filter_department)
-
-    # Group by student for display
-    from collections import OrderedDict
-    student_gpas = OrderedDict()
-    for record in gpa_records:
-        student_id = record.student_id
-        if student_id not in student_gpas:
-            student_gpas[student_id] = {
-                'student': record.student,
-                'first_semester': None,
-                'second_semester': None,
-                'cgpa': 0.00,
-            }
-        if record.semester == 'first':
-            student_gpas[student_id]['first_semester'] = record
-        elif record.semester == 'second':
-            student_gpas[student_id]['second_semester'] = record
-        
-        # Use the latest record to get the most up-to-date CGPA and classification
-        if not student_gpas[student_id].get('latest_record') or record.semester == 'second':
-            student_gpas[student_id]['latest_record'] = record
-            student_gpas[student_id]['cgpa'] = record.cgpa
-
-    # Remark (printed): Pass / Carry over / Fail, from the CGPA class and any failed course that session
-    failed_by_student = {}
-    if student_gpas:
-        for sid, lid in Result.objects.filter(
-            academic_session=selected_session, student_id__in=list(student_gpas), grade='F',
-        ).values_list('student_id', 'level_id'):
-            failed_by_student.setdefault(sid, []).append(lid)
-    for sid, data in student_gpas.items():
-        latest = data['latest_record']
-        failed = sum(1 for lid in failed_by_student.get(sid, []) if lid == latest.level_id)
-        data['remark'] = student_remark(failed, True, latest.get_classification())
+    student_gpas = gpa_sheet_rows(selected_session, filter_level, filter_department, assigned_types)
 
     # Get available filters
     available_sessions = AcademicSession.objects.all().order_by('-start_year')

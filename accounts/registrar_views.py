@@ -19,7 +19,7 @@ from core.models import ScreeningPayment
 from .app_manager_views import is_application_manager
 from .models import (AcademicSession, Department, Level, PaymentTransaction, StaffProfile, StudentProfile, User,
                      PROGRAMME_TYPE_CHOICES)
-from .result_utils import results_sheet_rows
+from .result_utils import gpa_sheet_rows, results_sheet_rows
 
 log = logging.getLogger(__name__)
 LOGIN = '/manager/'
@@ -136,6 +136,26 @@ def registrar_results(request):
         'departments': departments, 'levels': levels, 'sessions': sessions, 'selected_session': session,
         'selected_department': department, 'selected_level': level, 'filter_semester': semester,
         'filter_department': dept_id, 'filter_level': level_id, 'rows': rows})
+
+
+@_registrar
+def registrar_gpa(request):
+    """Semester GPA, CGPA, class and remark for any session, department and level. View only."""
+    departments = Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN') \
+        .select_related('faculty').order_by('faculty__name', 'name')
+    levels = Level.objects.exclude(name__startswith='APP_').order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    dept_id, level_id, session_id = (request.GET.get(k, '') for k in ('department', 'level', 'session'))
+    session = sessions.filter(id=session_id).first() if session_id.isdigit() else None
+    session = session or sessions.filter(is_active=True).first()
+    department = departments.filter(id=dept_id).first() if dept_id.isdigit() else None
+    level = levels.filter(id=level_id).first() if level_id.isdigit() else None
+    rows = gpa_sheet_rows(session, level.id if level else '', department.id if department else '') if session else {}
+    return render(request, 'app_manager/gpa.html', {
+        'departments': departments, 'levels': levels, 'sessions': sessions, 'selected_session': session,
+        'selected_department': department, 'selected_level': level,
+        'filter_department': dept_id if department else '', 'filter_level': level_id if level else '',
+        'rows': list(rows.values())})
 
 
 @_registrar

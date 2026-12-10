@@ -39,6 +39,7 @@ urlpatterns = [
     path('app-manager/payments/', registrar_views.registrar_payments, name='registrar_payments'),
     path('app-manager/students/', registrar_views.registrar_students, name='registrar_students'),
     path('app-manager/results/', registrar_views.registrar_results, name='registrar_results'),
+    path('app-manager/gpa/', registrar_views.registrar_gpa, name='registrar_gpa'),
     path('app-manager/staff/', registrar_views.registrar_staff, name='registrar_staff'),
     path('app-manager/staff/new/', registrar_views.registrar_create_staff, name='registrar_create_staff'),
     path('app-manager/staff/head/', registrar_views.registrar_set_head, name='registrar_set_head'),

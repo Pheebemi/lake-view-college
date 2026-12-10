@@ -285,3 +285,45 @@ def results_sheet_rows(department, level, session, semester='both'):
             'remark': student_remark(len(failed), bool(results)),
         })
     return rows
+
+
+def gpa_sheet_rows(session, level_id='', department_id='', programme_types=None):
+    """Each student's first and second semester GPA, latest CGPA, class and remark for a session.
+
+    Returns an ordered dict keyed by student id. programme_types limits it (None = every programme).
+    """
+    from collections import OrderedDict
+    records = SemesterGPA.objects.filter(academic_session=session).select_related(
+        'student__user', 'student__department', 'student__current_level', 'level', 'academic_session',
+    ).order_by('student__department__name', 'student__user__last_name')
+    if programme_types is not None:
+        records = records.filter(student__programme_type__in=programme_types)
+    if level_id:
+        records = records.filter(level_id=level_id)
+    if department_id:
+        records = records.filter(student__department_id=department_id)
+
+    rows = OrderedDict()
+    for record in records:
+        row = rows.setdefault(record.student_id, {'student': record.student, 'first_semester': None,
+                                                  'second_semester': None, 'cgpa': 0.00})
+        if record.semester == 'first':
+            row['first_semester'] = record
+        elif record.semester == 'second':
+            row['second_semester'] = record
+        # the latest record carries the up-to-date CGPA and class
+        if not row.get('latest_record') or record.semester == 'second':
+            row['latest_record'] = record
+            row['cgpa'] = record.cgpa
+
+    # Remark: Pass / Carry over / Fail, from the CGPA class and any failed course that session
+    failed_levels = {}
+    if rows:
+        for sid, lid in Result.objects.filter(academic_session=session, student_id__in=list(rows), grade='F') \
+                .values_list('student_id', 'level_id'):
+            failed_levels.setdefault(sid, []).append(lid)
+    for sid, row in rows.items():
+        latest = row['latest_record']
+        failed = sum(1 for lid in failed_levels.get(sid, []) if lid == latest.level_id)
+        row['remark'] = student_remark(failed, True, latest.get_classification())
+    return rows
