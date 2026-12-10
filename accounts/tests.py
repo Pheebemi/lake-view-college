@@ -3620,3 +3620,75 @@ class RegistrarAppointHeadTests(TestCase):
         page = self.client.get(reverse('accounts:registrar_staff'))
         self.assertContains(page, 'Make head')
         self.assertContains(page, 'Remove as head')
+
+
+class RegistrarResultsTests(TestCase):
+    """The registrar sees the results sheet (grades, pass/fail, remark) for any department - never scores, never edits."""
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.reg = User.objects.create_user(username='reg', password='x', user_type='application_manager', is_verified=True)
+        cls.url = reverse('accounts:registrar_results')
+
+    def setUp(self):
+        self.client.force_login(self.reg)
+
+    def sheet(self, session, level, **extra):
+        return self.client.get(self.url, {'session': session.id, 'department': self.dept.id, 'level': level.id, **extra})
+
+    def test_shows_grades_and_remark_for_any_department(self):
+        self.seed_three_semesters()
+        r = self.sheet(self.s2, self.nce2)
+        row = r.context['rows'][0]
+        self.assertEqual((row['passed'], row['failed'], row['remark']), ('BED211(A)', 'BED212(F)', 'Carry over'))
+        self.assertContains(r, 'BED212(F)')
+        past = self.sheet(self.s1, self.nce1)                       # a past session still finds the promoted student
+        self.assertEqual(past.context['rows'][0]['remark'], 'Pass')
+        self.assertEqual(self.sheet(self.s1, self.nce1, semester='second').context['rows'][0]['passed'],
+                         'BED121(A), EDU121(B), GSE121(D)')
+
+    def test_scores_are_never_shown(self):
+        self.seed_three_semesters()
+        import re
+        html = self.sheet(self.s2, self.nce2).content.decode()
+        text = re.sub(r'<(script|style).*?</\1>', ' ', html, flags=re.S)
+        text = re.sub(r'<[^>]+>', ' ', text)
+        for score in ('28', '62', '90', '10', '25', '35'):                  # the test, exam and total scores seeded
+            self.assertIsNone(re.search(rf'\b{score}(\.0)?\b', text), score)
+        self.assertNotIn('Test score', html)
+
+    def test_view_only_and_registrar_only(self):
+        self.seed_three_semesters()
+        before = Result.objects.count()
+        self.client.post(self.url, {'department': self.dept.id, 'level': self.nce2.id})
+        self.assertEqual(Result.objects.count(), before)
+        stu = User.objects.create_user(username='stu', password='x', user_type='student')
+        for user in (None, stu, User.objects.create_user(username='bur', password='x', user_type='bursar')):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            self.assertNotEqual(self.client.get(self.url).status_code, 200)
+
+    def test_bad_filters_do_not_crash(self):
+        for params in ({}, {'department': 'x', 'level': 'y', 'session': 'z'}, {'department': '99999', 'level': '99999'},
+                       {'department': self.dept.id, 'level': Level.objects.get(name='ND1').id}):   # level of another programme
+            self.assertEqual(self.client.get(self.url, params).status_code, 200, params)
+
+    def test_print_layout_has_the_school_header_and_motto(self):
+        self.seed_three_semesters()
+        page = self.sheet(self.s2, self.nce2)
+        self.assertContains(page, 'RESULTS SHEET')
+        self.assertContains(page, 'Excellence and Service')
+
+    def test_exam_officer_results_sheet_still_gives_the_same_rows(self):
+        self.seed_three_semesters()
+        officer = User.objects.create_user(username='exo', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=officer, defaults=dict(staff_id='E1', can_manage_nce=True))
+        self.client.force_login(officer)
+        r = self.client.get(reverse('accounts:exam_officer_results_sheet'),
+                            {'session': self.s2.id, 'department': self.dept.id, 'level': self.nce2.id})
+        self.assertEqual(r.context['student_results'][0]['remark'], 'Carry over')

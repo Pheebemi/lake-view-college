@@ -18,7 +18,7 @@ from .models import (
 )
 from .utils import resolve_login_username
 from .feature_flags import require_staff_result_upload
-from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids
+from .result_utils import handle_result_upload, get_eligible_students, carryover_student_ids, results_sheet_rows
 
 
 def is_exam_officer(user):
@@ -412,34 +412,7 @@ def department_results_sheet(request):
         selected_level = available_levels.filter(id=level_id).first()
 
         if selected_department and selected_level:
-            # Students are promoted after a session ends, so past sessions are found through the
-            # level frozen on each result rather than the student's current level/session.
-            students = StudentProfile.objects.filter(
-                Q(results__academic_session=selected_session, results__level=selected_level) |
-                Q(current_session=selected_session, current_level=selected_level),
-                department=selected_department,
-            ).distinct().select_related('user').order_by('user__last_name', 'user__first_name')
-
-            result_qs = Result.objects.filter(
-                student__in=students, academic_session=selected_session,
-            ).select_related('course').order_by('course__code')
-            if filter_semester in ('first', 'second'):
-                result_qs = result_qs.filter(semester=filter_semester)
-            results_by_student = {}
-            for r in result_qs:
-                results_by_student.setdefault(r.student_id, []).append(r)
-
-            for student in students:
-                student_result_list = results_by_student.get(student.id, [])
-                passed = [f"{r.course.code}({r.grade})" for r in student_result_list if r.grade != 'F']
-                failed = [f"{r.course.code}({r.grade})" for r in student_result_list if r.grade == 'F']
-
-                student_results.append({
-                    'student': student,
-                    'passed': ', '.join(passed) if passed else '—',
-                    'failed': ', '.join(failed) if failed else 'NIL',
-                    'remark': student_remark(len(failed), bool(student_result_list)),
-                })
+            student_results = results_sheet_rows(selected_department, selected_level, selected_session, filter_semester)
 
     return render(request, 'accounts/exam_officer/department_results_sheet.html', {
         'available_sessions': available_sessions,

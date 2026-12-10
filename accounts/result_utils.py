@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404, redirect
 
 from .models import (
     AcademicSession, CourseOffering, CourseRegistration,
-    Result, SemesterGPA, StudentProfile,
+    Result, SemesterGPA, StudentProfile, student_remark,
 )
 
 
@@ -251,3 +251,37 @@ def handle_result_upload(request, course, redirect_url_name, redirect_args=None,
     context = {'current_session': current_session, 'locked': locked}
     context.update(build_students_data(all_students, course, current_session))
     return context
+
+
+def results_sheet_rows(department, level, session, semester='both'):
+    """One row per student for a department, level and session: passed courses, failed courses and the remark.
+
+    Students are promoted after a session ends, so past sessions are found through the level frozen on each
+    result rather than the student's current level/session. Scores are not included, only grades.
+    """
+    students = StudentProfile.objects.filter(
+        Q(results__academic_session=session, results__level=level) |
+        Q(current_session=session, current_level=level),
+        department=department,
+    ).distinct().select_related('user').order_by('user__last_name', 'user__first_name')
+
+    result_qs = Result.objects.filter(student__in=students, academic_session=session) \
+        .select_related('course').order_by('course__code')
+    if semester in ('first', 'second'):
+        result_qs = result_qs.filter(semester=semester)
+    by_student = {}
+    for r in result_qs:
+        by_student.setdefault(r.student_id, []).append(r)
+
+    rows = []
+    for student in students:
+        results = by_student.get(student.id, [])
+        passed = [f"{r.course.code}({r.grade})" for r in results if r.grade != 'F']
+        failed = [f"{r.course.code}({r.grade})" for r in results if r.grade == 'F']
+        rows.append({
+            'student': student,
+            'passed': ', '.join(passed) if passed else '—',
+            'failed': ', '.join(failed) if failed else 'NIL',
+            'remark': student_remark(len(failed), bool(results)),
+        })
+    return rows

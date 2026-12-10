@@ -19,6 +19,7 @@ from core.models import ScreeningPayment
 from .app_manager_views import is_application_manager
 from .models import (AcademicSession, Department, Level, PaymentTransaction, StaffProfile, StudentProfile, User,
                      PROGRAMME_TYPE_CHOICES)
+from .result_utils import results_sheet_rows
 
 log = logging.getLogger(__name__)
 LOGIN = '/manager/'
@@ -109,6 +110,32 @@ def registrar_students(request):
         'programmes': PROGRAMME_TYPE_CHOICES,
         'total': students.count(),
     })
+
+
+@_registrar
+def registrar_results(request):
+    """The results sheet for any department and level: passed courses, failed courses and the remark.
+    View only, and grades only: test/exam scores are not shown here."""
+    departments = Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN') \
+        .select_related('faculty').order_by('faculty__name', 'name')
+    levels = Level.objects.exclude(name__startswith='APP_').order_by('order')
+    sessions = AcademicSession.objects.order_by('-start_year', '-id')
+    dept_id, level_id, session_id = (request.GET.get(k, '') for k in ('department', 'level', 'session'))
+    semester = request.GET.get('semester') if request.GET.get('semester') in ('first', 'second') else 'both'
+
+    session = sessions.filter(id=session_id).first() if session_id.isdigit() else None
+    session = session or sessions.filter(is_active=True).first()
+    department = departments.filter(id=dept_id).first() if dept_id.isdigit() else None
+    level = levels.filter(id=level_id).first() if level_id.isdigit() else None
+    rows = []
+    if department and level and session and level.programme_type == department.faculty.programme_type:
+        rows = results_sheet_rows(department, level, session, semester)
+    elif department and level and level.programme_type != department.faculty.programme_type:
+        messages.error(request, f"{level.display_name} is not a {department.faculty.get_programme_type_display()} level.")
+    return render(request, 'app_manager/results.html', {
+        'departments': departments, 'levels': levels, 'sessions': sessions, 'selected_session': session,
+        'selected_department': department, 'selected_level': level, 'filter_semester': semester,
+        'filter_department': dept_id, 'filter_level': level_id, 'rows': rows})
 
 
 @_registrar
