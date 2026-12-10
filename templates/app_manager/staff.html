@@ -34,7 +34,7 @@
         <div class="overflow-x-auto">
             <table class="min-w-full divide-y divide-gray-200 text-sm">
                 <thead class="bg-gray-50 text-xs uppercase text-gray-500">
-                    <tr><th class="px-4 py-3 text-left">Staff</th><th class="px-4 py-3 text-left">Staff ID</th><th class="px-4 py-3 text-left">Type</th><th class="px-4 py-3 text-left">Department</th><th class="px-4 py-3 text-left">Role</th><th class="px-4 py-3 text-left">Contact</th></tr>
+                    <tr><th class="px-4 py-3 text-left">Staff</th><th class="px-4 py-3 text-left">Staff ID</th><th class="px-4 py-3 text-left">Type</th><th class="px-4 py-3 text-left">Department</th><th class="px-4 py-3 text-left">Role</th><th class="px-4 py-3 text-left">Contact</th><th class="px-4 py-3 text-left">Head of Department</th></tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100">
                     {% for s in staff %}
@@ -45,9 +45,23 @@
                         <td class="px-4 py-3 text-gray-700">{{ s.department.name }}</td>
                         <td class="px-4 py-3">{% if s.is_head_of_department %}<span class="px-2.5 py-1 text-xs font-semibold rounded-full bg-yellow-100 text-yellow-800">Head of Department</span>{% else %}<span class="text-gray-500">Staff</span>{% endif %}</td>
                         <td class="px-4 py-3 text-xs text-gray-500">{{ s.user.email }}{% if s.user.phone_number %}<br>{{ s.user.phone_number }}{% endif %}</td>
+                        <td class="px-4 py-3 whitespace-nowrap">
+                            <form method="POST" action="{% url 'accounts:registrar_set_head' %}"
+                                  onsubmit="return confirm('{% if s.is_head_of_department %}Remove {{ s.user.get_full_name|escapejs }} as head of {{ s.department.name|escapejs }}?{% else %}Make {{ s.user.get_full_name|escapejs }} head of {{ s.department.name|escapejs }}? Any current head of the department is replaced.{% endif %}');">
+                                {% csrf_token %}
+                                <input type="hidden" name="staff_id" value="{{ s.id }}">
+                                {% if s.is_head_of_department %}
+                                <input type="hidden" name="action" value="remove">
+                                <button type="submit" class="text-xs font-semibold text-red-600 hover:text-red-800">Remove as head</button>
+                                {% else %}
+                                <input type="hidden" name="action" value="appoint">
+                                <button type="submit" class="text-xs font-semibold text-blue-600 hover:text-blue-800">Make head</button>
+                                {% endif %}
+                            </form>
+                        </td>
                     </tr>
                     {% empty %}
-                    <tr><td colspan="6" class="px-6 py-12 text-center text-gray-500">No staff found.</td></tr>
+                    <tr><td colspan="7" class="px-6 py-12 text-center text-gray-500">No staff found.</td></tr>
                     {% endfor %}
                 </tbody>
             </table>

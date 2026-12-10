@@ -13,6 +13,7 @@ from django.db import IntegrityError, transaction
 from django.db.models import Count, Q, Sum
 from django.shortcuts import redirect, render
 from django.views.decorators.cache import never_cache
+from django.views.decorators.http import require_POST
 
 from core.models import ScreeningPayment
 from .app_manager_views import is_application_manager
@@ -128,6 +129,42 @@ def registrar_staff(request):
         'staff': staff, 'search_query': q, 'departments': departments,
         'with_head': sum(1 for d in departments if d['head']),
     })
+
+
+@_registrar
+@require_POST
+def registrar_set_head(request):
+    """Appoint someone head of their department, or remove them. A department has one head at a time,
+    so appointing a new head replaces the old one."""
+    staff = StaffProfile.objects.filter(
+        id=request.POST.get('staff_id') if (request.POST.get('staff_id') or '').isdigit() else 0,
+        user__is_active=True).select_related('user', 'department').first()
+    action = request.POST.get('action')
+    if not staff or action not in ('appoint', 'remove'):
+        messages.error(request, "Staff member not found.")
+        return redirect('accounts:registrar_staff')
+    name = staff.user.get_full_name() or staff.staff_id
+    with transaction.atomic():
+        if action == 'remove':
+            if staff.is_head_of_department:
+                staff.is_head_of_department = False
+                staff.save(update_fields=['is_head_of_department'])
+                messages.success(request, f"{name} is no longer head of {staff.department.name}.")
+            else:
+                messages.info(request, f"{name} was not a head of department.")
+        else:
+            others = list(StaffProfile.objects.filter(department=staff.department, is_head_of_department=True)
+                          .exclude(pk=staff.pk).select_related('user'))
+            for other in others:
+                other.is_head_of_department = False
+                other.save(update_fields=['is_head_of_department'])
+            if not staff.is_head_of_department:
+                staff.is_head_of_department = True
+                staff.save(update_fields=['is_head_of_department'])
+            replaced = f" {', '.join(o.user.get_full_name() or o.staff_id for o in others)} is no longer head." if others else ''
+            messages.success(request, f"{name} is now head of {staff.department.name}.{replaced}")
+    log.info("Registrar %s: %s %s (%s)", request.user.pk, action, staff.staff_id, staff.department.name)
+    return redirect('accounts:registrar_staff')
 
 
 def _next_staff_id():

@@ -3544,3 +3544,79 @@ class RegistrarOverviewTests(TestCase):
         self.assertEqual(StaffProfile.objects.filter(department=self.dept2, is_head_of_department=True).count(), 1)
         self.create(email='third@example.com')          # a non-head is fine
         self.assertTrue(User.objects.filter(email='third@example.com').exists())
+
+
+class RegistrarAppointHeadTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        cls.fac = Faculty.objects.create(name='Faculty of Education', short_name='EDU', programme_type='degree')
+        cls.bed = Department.objects.create(faculty=cls.fac, short_name='BED', name='Biology Education')
+        cls.hed = Department.objects.create(faculty=cls.fac, short_name='HED', name='Health Education')
+        cls.reg = User.objects.create_user(username='reg', password='x', user_type='application_manager', is_verified=True)
+        cls.url = reverse('accounts:registrar_set_head')
+
+    def staff(self, username, dept, head=False, active=True):
+        u = User.objects.create_user(username=username, password='x', user_type='staff', first_name=username.title(),
+                                     last_name='Staff', is_active=active)
+        StaffProfile.objects.update_or_create(user=u, defaults=dict(
+            staff_id=f'LCE/STF/{username}', staff_type='academic', faculty=self.fac, department=dept,
+            qualification='MSc', is_head_of_department=head))
+        return StaffProfile.objects.get(user=u)
+
+    def setUp(self):
+        self.client.force_login(self.reg)
+
+    def heads(self, dept):
+        return list(StaffProfile.objects.filter(department=dept, is_head_of_department=True))
+
+    def test_appointing_a_head_replaces_the_old_one(self):
+        old, new, other_dept = self.staff('old', self.bed, head=True), self.staff('new', self.bed), self.staff('elsewhere', self.hed, head=True)
+        self.client.post(self.url, {'staff_id': new.id, 'action': 'appoint'})
+        self.assertEqual(self.heads(self.bed), [new])               # exactly one head
+        self.assertEqual(self.heads(self.hed), [other_dept])        # other departments untouched
+
+    def test_appointing_the_current_head_changes_nothing_and_removing_works(self):
+        head = self.staff('head', self.bed, head=True)
+        self.client.post(self.url, {'staff_id': head.id, 'action': 'appoint'})
+        self.assertEqual(self.heads(self.bed), [head])
+        self.client.post(self.url, {'staff_id': head.id, 'action': 'remove'})
+        self.assertEqual(self.heads(self.bed), [])
+        self.client.post(self.url, {'staff_id': head.id, 'action': 'remove'})      # already not a head: harmless
+        self.assertEqual(self.heads(self.bed), [])
+
+    def test_appointed_head_gains_the_head_powers_and_removed_one_loses_them(self):
+        person = self.staff('person', self.bed)
+        self.client.post(self.url, {'staff_id': person.id, 'action': 'appoint'})
+        self.client.force_login(person.user)
+        self.assertEqual(self.client.get(reverse('accounts:create_course')).status_code, 200)
+        self.client.force_login(self.reg)
+        self.client.post(self.url, {'staff_id': person.id, 'action': 'remove'})
+        self.client.force_login(person.user)
+        self.assertEqual(self.client.get(reverse('accounts:create_course')).status_code, 302)
+
+    def test_only_the_registrar_and_only_by_post(self):
+        a, b = self.staff('a', self.bed, head=True), self.staff('b', self.bed)
+        self.assertEqual(self.client.get(self.url, {'staff_id': b.id, 'action': 'appoint'}).status_code, 405)
+        stu = User.objects.create_user(username='stu', password='x', user_type='student')
+        for user in (None, stu, a.user, User.objects.create_user(username='bur', password='x', user_type='bursar')):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            self.client.post(self.url, {'staff_id': b.id, 'action': 'appoint'})
+        self.assertEqual(self.heads(self.bed), [a])
+
+    def test_bad_input_changes_nothing(self):
+        head, gone = self.staff('head', self.bed, head=True), self.staff('gone', self.bed, active=False)
+        for data in ({'staff_id': '999999', 'action': 'appoint'}, {'staff_id': 'x', 'action': 'appoint'},
+                     {'staff_id': gone.id, 'action': 'appoint'}, {'staff_id': head.id, 'action': 'delete'},
+                     {'action': 'appoint'}):
+            self.client.post(self.url, data)
+        self.assertEqual(self.heads(self.bed), [head])
+
+    def test_staff_page_has_the_buttons(self):
+        self.staff('head', self.bed, head=True)
+        self.staff('plain', self.bed)
+        page = self.client.get(reverse('accounts:registrar_staff'))
+        self.assertContains(page, 'Make head')
+        self.assertContains(page, 'Remove as head')

@@ -40,6 +40,7 @@ urlpatterns = [
     path('app-manager/students/', registrar_views.registrar_students, name='registrar_students'),
     path('app-manager/staff/', registrar_views.registrar_staff, name='registrar_staff'),
     path('app-manager/staff/new/', registrar_views.registrar_create_staff, name='registrar_create_staff'),
+    path('app-manager/staff/head/', registrar_views.registrar_set_head, name='registrar_set_head'),
     path('app-manager/merit-list/', app_manager_views.app_manager_merit_list, name='app_manager_merit_list'),
     path('app-manager/communicate/', app_manager_views.app_manager_communicate, name='app_manager_communicate'),
 
