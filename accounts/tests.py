@@ -3294,3 +3294,100 @@ class StudentNameLockTests(TestCase):
             gender='F', department=self.dept.id, level=self.lvl.id, admission_year='2025', session=session.id))
         self.user.refresh_from_db()
         self.assertEqual(self.user.last_name, 'Danjuma-Bello')
+
+
+class ImportNdNceTests(TestCase):
+    """ND and NCE students come in through the same import; finished students stay in the session they finished."""
+    HEADER = ImportStudentFormTests.HEADER
+
+    @classmethod
+    def setUpTestData(cls):
+        from .models import Faculty
+        nd = Faculty.objects.create(name='School of Diploma', short_name='SDS', programme_type='nd')
+        nce = Faculty.objects.create(name='School of NCE', short_name='SNE', programme_type='nce')
+        deg = Faculty.objects.create(name='Faculty of Arts', short_name='FOA', programme_type='degree')
+        cls.dph = Department.objects.create(faculty=nd, short_name='DPH', name='Diploma Public Health')
+        cls.ncbe = Department.objects.create(faculty=nce, short_name='NCBE', name='NCE Business Education')
+        cls.irs = Department.objects.create(faculty=deg, short_name='IRS', name='Islamic Religious Studies')
+        cls.past = AcademicSession.objects.create(name='2025/2026', start_year=2025, end_year=2026,
+                                                  start_date='2025-09-01', end_date='2026-08-31',
+                                                  registration_deadline='2025-10-31')
+        cls.now = AcademicSession.objects.create(name='2026/2027', start_year=2026, end_year=2027, is_active=True,
+                                                 start_date='2026-09-01', end_date='2027-08-31',
+                                                 registration_deadline='2026-10-31')
+        cls.nd2 = Level.objects.get(name='ND2')
+        cls.nd1 = Level.objects.get(name='ND1')
+        cls.nce2 = Level.objects.get(name='NCE2')
+        cls.l200 = Level.objects.get_or_create(name='200', defaults=dict(display_name='200 Level', order=12, programme_type='degree'))[0]
+        cls.l100 = Level.objects.get_or_create(name='100', defaults=dict(display_name='100 Level', order=11, programme_type='degree'))[0]
+
+    def nd_row(self, name, email, level='ND 2', enrolled='2024/2025', sid='APK/PHT/25/002'):
+        return (f'12/9/2026 10:00:00,{name},{sid},Female,{email},Jalingo,08011112222,ND,,,,,,,,,,'
+                f'Diploma Public Health,{level},{enrolled}')
+
+    def nce_row(self, name, email, level='NCE 2', enrolled='2024/2025', sid='APK/BED/2024/005'):
+        return (f'12/9/2026 10:00:00,{name},{sid},Male,{email},Jalingo,08011112222,NCE,,,,,,,,NCE Business Education,'
+                f'{level},,,{enrolled}')
+
+    def run_import(self, rows, commit=False):
+        return ImportStudentFormTests._run(self, rows, commit)
+
+    def test_finished_nd_and_nce_students_are_added_in_the_session_they_finished(self):
+        rep, _ = self.run_import([self.nd_row('Amina Abubakar', 'a@yopmail.com'),
+                                  self.nd_row('Hajara Musa', 'h@x.com', sid='APK/PHT/25/019'),
+                                  self.nce_row('Zakari Lawan', 'z@x.com')], commit=True)
+        self.assertEqual(sorted(r['action'] for r in rep), ['NEW', 'NEW', 'NEW'])
+        a = User.objects.get(first_name='Amina')
+        p = a.studentprofile
+        self.assertEqual((p.current_level, p.current_session, p.admission_year, p.programme_type, p.department),
+                         (self.nd2, self.past, '2024', 'nd', self.dph))      # finished 2025/2026, not moved to now
+        ids = sorted(User.objects.filter(user_type='student', studentprofile__programme_type='nd').values_list('id_number', flat=True))
+        self.assertEqual(ids, ['LCE/DIP/PH/24/0001', 'LCE/DIP/PH/24/0002'])    # next free numbers, no clash in one run
+        z = User.objects.get(first_name='Zakari').studentprofile
+        self.assertEqual((z.current_level, z.current_session, User.objects.get(first_name='Zakari').id_number),
+                         (self.nce2, self.past, 'LCE/NCE/BED/24/0001'))
+        self.assertTrue(any('temporary email' in r['detail'] for r in rep))
+
+    def test_current_cohort_nd_student_goes_into_the_active_session(self):
+        self.run_import([self.nd_row('Ruth Peter', 'r@x.com', level='ND 2', enrolled='2025/2026')], commit=True)
+        p = User.objects.get(first_name='Ruth').studentprofile
+        self.assertEqual((p.current_level, p.current_session, p.admission_year), (self.nd2, self.now, '2025'))
+        self.assertEqual(User.objects.get(first_name='Ruth').id_number, 'LCE/DIP/PH/25/0001')
+
+    def test_numbers_continue_after_existing_students_and_rerun_adds_nobody(self):
+        User.objects.create_user(username='old', password='x', user_type='student', id_number='LCE/DIP/PH/24/0020')
+        rows = [self.nd_row('Amina Abubakar', 'a@x.com')]
+        self.run_import(rows, commit=True)
+        self.assertEqual(User.objects.get(first_name='Amina').id_number, 'LCE/DIP/PH/24/0021')
+        rep, _ = self.run_import(rows, commit=True)
+        self.assertEqual(rep[0]['action'], 'EXISTS')
+        self.assertEqual(User.objects.filter(first_name='Amina').count(), 1)
+
+    def test_an_id_from_another_scheme_is_not_mistaken_for_an_lce_number(self):
+        other = User.objects.create_user(username='josline', password='x', user_type='student', first_name='Josline',
+                                         last_name='Sunkani', id_number='LCE/DIP/PH/24/0002')
+        StudentProfile.objects.update_or_create(user=other, defaults=dict(
+            faculty=self.dph.faculty, department=self.dph, current_level=self.nd2, programme_type='nd',
+            current_session=self.past, admission_year='2024', gender='F', state_of_origin='', local_government=''))
+        rep, _ = self.run_import([self.nd_row('Abdulrasheed Aliyu', 'ab@x.com', sid='APK/PHT/24/002')], commit=True)
+        self.assertEqual(rep[0]['action'], 'NEW')
+        self.assertEqual(User.objects.get(first_name='Abdulrasheed').id_number, 'LCE/DIP/PH/24/0003')
+
+    def test_same_person_twice_in_one_batch_is_held_back(self):
+        rep, _ = self.run_import([self.nd_row('Rayyan Ibrahim', 'r1@yopmail.com'),
+                                  self.nd_row('Rayyan Ibrahim', 'r2@gmail.com')], commit=True)
+        self.assertEqual([r['action'] for r in rep], ['FLAG', 'FLAG'])
+        self.assertFalse(User.objects.filter(first_name='Rayyan').exists())
+
+    def test_finished_student_with_no_such_session_is_flagged_not_misplaced(self):
+        AcademicSession.objects.filter(name='2025/2026').delete()
+        rep, _ = self.run_import([self.nd_row('Amina Abubakar', 'a@x.com')], commit=True)
+        self.assertEqual(rep[0]['action'], 'FLAG')
+        self.assertFalse(User.objects.filter(first_name='Amina').exists())
+
+    def test_islamic_religious_studies_is_recognised(self):
+        row = (f'12/9/2026 10:00:00,Murjanat Ahmad,LCE/IS/25U/0006,Female,m@x.com,Jalingo,08011112222,Degree,'
+               f'Faculty of Arts,,,Islamic Religious Studies,,,200 Level,,,,,2025/2026')
+        rep, _ = self.run_import([row], commit=True)
+        self.assertEqual(rep[0]['action'], 'NEW')
+        self.assertEqual(User.objects.get(first_name='Murjanat').id_number, 'LCE/IS/25U/0006')

@@ -25,6 +25,7 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from accounts.models import AcademicSession, Department, Level, StudentProfile
+from accounts.student_ids import id_prefix, next_student_id
 
 User = get_user_model()
 
@@ -42,13 +43,21 @@ DEPARTMENTS = {
     'economics': (['ECO'], 'ECO'),
     'political science': (['POL', 'PSC'], 'PSC'),
     'sociology': (['SOC'], 'SOC'),
+    'islamic religious studies': (['IRS', 'IS'], 'IS'),
 }
 DEPT_COLUMNS = [
     'Department (Faculty of Education)', 'Department (Faculty of Science)',
     'Department (Faculty of Arts)', 'Department (Faculty of Management Sciences)',
     'Department (Faculty of Social Sciences)',
 ]
-LEVELS = {'100 level': '100', '200 level': '200', '300 level': '300', '400 level': '400'}
+LEVELS = {'100 level': '100', '200 level': '200', '300 level': '300', '400 level': '400',
+          'nd 1': 'ND1', 'nd 2': 'ND2', 'nce 1': 'NCE1', 'nce 2': 'NCE2'}
+# Where each programme's department and level are on the form.
+PROGRAMME_COLUMNS = {'degree': (DEPT_COLUMNS, 'Current Level (Degree)'),
+                     'nd': (['Department (ND)'], 'Current Level (ND)'),
+                     'nce': (['Department (NCE)'], 'Current Level (NCE)')}
+FINAL_LEVELS = {'ND2', 'NCE2'}                 # two-year programmes: finishing level
+TEMP_EMAIL_DOMAINS = ('yopmail.com', 'mailinator.com', 'tempmail.com', '10minutemail.com', 'guerrillamail.com')
 
 
 def norm_id(value):
@@ -126,10 +135,10 @@ class Command(BaseCommand):
         parser.add_argument('--report', default='import_report.csv')
 
     # ------------------------------------------------------------------ helpers
-    def _department(self, form_name):
+    def _department(self, form_name, programme='degree'):
         key = form_name.strip().lower()
-        shorts, code = DEPARTMENTS.get(key, ([], None))
-        qs = Department.objects.filter(faculty__programme_type='degree')
+        shorts, code = DEPARTMENTS.get(key, ([], None)) if programme == 'degree' else ([], None)
+        qs = Department.objects.filter(faculty__programme_type=programme)
         dept = qs.filter(name__iexact=form_name.strip()).first()
         if not dept:
             for s in shorts:
@@ -200,35 +209,28 @@ class Command(BaseCommand):
                 programme = (r.get('Programme') or '').strip().lower()
                 note = f'{len(subs)} submissions, used the latest' if len(subs) > 1 else ''
                 if len(subs) > 1 and len({(s['Student ID Number'].strip().lower(), s['Current Level (Degree)'],
+                                           s['Current Level (ND)'], s['Current Level (NCE)'],
                                            s['Which session did you enrol?']) for s in subs}) > 1:
                     note += ' (answers differed - please check)'
+                if email.lower().endswith(tuple('@' + d for d in TEMP_EMAIL_DOMAINS)):
+                    note = (note + ' ' if note else '') + 'CHECK: temporary email address'
 
-                # NCE / ND: few people, review by hand
-                if programme in ('nce', 'nd'):
-                    exact = by_id.get(norm_id(raw_id))
-                    if exact:
-                        add('EXISTS', name, f'already in system as {exact.id_number}', raw_id)
-                    else:
-                        match = next((u for u in existing_users
-                                      if u.studentprofile.programme_type == programme
-                                      and same_person(name, u.get_full_name())), None)
-                        if match:
-                            add('EXISTS', name, f'already in system as {match.id_number} (matched by name)', raw_id)
-                        else:
-                            add('REVIEW', name, f'{programme.upper()} student, add by hand: '
-                                f'{r.get("Department (NCE)") or r.get("Department (ND)")} '
-                                f'{r.get("Current Level (NCE)") or r.get("Current Level (ND)")}', raw_id)
+                if programme not in PROGRAMME_COLUMNS:
+                    add('FLAG', name, f'programme "{r.get("Programme")}" not recognised', raw_id)
                     continue
-
-                dept_name = next((r[c].strip() for c in DEPT_COLUMNS if (r.get(c) or '').strip()), '')
-                dept, code = self._department(dept_name)
-                level_name = LEVELS.get((r.get('Current Level (Degree)') or '').strip().lower())
+                dept_cols, level_col = PROGRAMME_COLUMNS[programme]
+                dept_name = next((r[c].strip() for c in dept_cols if (r.get(c) or '').strip()), '')
+                dept, code = self._department(dept_name, programme)
+                level_name = LEVELS.get((r.get(level_col) or '').strip().lower())
 
                 # ---- already in the system? (ID, ID digits within the department, email, then name)
                 existing, how = None, ''
-                if raw_id and by_id.get(norm_id(raw_id)):
+                # Only IDs in the school's own style (LCE...) are compared with the numbers we issued; an ND/NCE
+                # ID from another scheme (e.g. APK/PHT/25/002) must not be mistaken for LCE/DIP/PH/25/0002.
+                own_style = programme == 'degree' or raw_id.upper().replace(' ', '').startswith(('LCE', 'LEC'))
+                if own_style and raw_id and by_id.get(norm_id(raw_id)):
                     existing, how = by_id[norm_id(raw_id)], 'ID'
-                if not existing and dept and id_parts(raw_id):
+                if own_style and not existing and dept and id_parts(raw_id):
                     existing = by_parts.get((dept.id,) + id_parts(raw_id))
                     how = 'ID number'
                 if existing and not share_a_name(name, existing.get_full_name()):
@@ -265,44 +267,68 @@ class Command(BaseCommand):
                     problems.append(f'department "{dept_name}" not found')
                 if not level_name:
                     problems.append('level missing')
-                level = Level.objects.filter(name=level_name, programme_type='degree').first() if level_name else None
+                level = Level.objects.filter(name=level_name, programme_type=programme).first() if level_name else None
                 if level_name and not level:
                     problems.append(f'level {level_name} not set up')
                 if not name:
                     problems.append('no name')
-                new_id, bad = build_id(raw_id, code) if code else (None, 'no department code')
-                if bad:
-                    problems.append(bad)
-                if new_id and User.objects.filter(id_number__iexact=new_id).exists():
-                    owner = User.objects.filter(id_number__iexact=new_id).first()
-                    problems.append(f'ID {new_id} already belongs to {owner.get_full_name()}')
+                cand_session, auto = session, False
+                if programme == 'degree':
+                    new_id, bad = build_id(raw_id, code) if code else (None, 'no department code')
+                    if bad:
+                        problems.append(bad)
+                    if new_id and User.objects.filter(id_number__iexact=new_id).exists():
+                        owner = User.objects.filter(id_number__iexact=new_id).first()
+                        problems.append(f'ID {new_id} already belongs to {owner.get_full_name()}')
+                    year = '20' + new_id.split('/')[2][:2] if new_id else ''
+                else:
+                    # ND / NCE: the year of admission is the session they enrolled in; typed IDs follow other
+                    # schemes, so they get the next free standard number. Finished students stay in the
+                    # session they finished in, not the current one.
+                    new_id, auto = None, True
+                    enrolled = re.match(r'(20\d\d)', (r.get('Which session did you enrol?') or '').strip())
+                    parts = id_parts(raw_id)
+                    year = enrolled.group(1) if enrolled else ('20' + parts[0] if parts else '')
+                    if not year:
+                        problems.append('cannot tell the year of admission')
+                    elif level_name in FINAL_LEVELS and int(year) + 2 <= session.start_year:
+                        finished = AcademicSession.objects.filter(start_year=int(year) + 1).first()
+                        if finished:
+                            cand_session = finished
+                            note = (note + ' ' if note else '') + f'FINISHED: placed in {finished.name}'
+                        else:
+                            problems.append(f'finished in {int(year) + 1}/{int(year) + 2} but that session does not exist')
                 if problems:
                     add('FLAG', name, '; '.join(problems), raw_id)
                     continue
-                year = '20' + new_id.split('/')[2][:2]
-                expected = (session.start_year - int(year) + 1) * 100   # e.g. 2026/2027 and 2024 intake -> 300
-                if level_name and int(level_name) != expected:
-                    intake_mismatch += 1
-                    note = (note + ' ' if note else '') + (
-                        f'CHECK: {year} intake typed as {level_name} level (would normally be {expected} in {session.name})')
+                if programme == 'degree':
+                    expected = (session.start_year - int(year) + 1) * 100   # e.g. 2026/2027 and 2024 intake -> 300
+                    if level_name and int(level_name) != expected:
+                        intake_mismatch += 1
+                        note = (note + ' ' if note else '') + (
+                            f'CHECK: {year} intake typed as {level_name} level (would normally be {expected} in {session.name})')
                 cands.append({'r': r, 'name': name, 'raw_id': raw_id, 'id': new_id, 'dept': dept, 'level': level,
-                              'year': year, 'email': email, 'note': note})
+                              'year': year, 'email': email, 'note': note, 'session': cand_session, 'auto': auto})
 
             # ---- anyone wanting the same ID, or who looks like the same person twice, is held back
-            wanted = {}
-            for c in cands:
-                wanted.setdefault(c['id'], []).append(c)
             for c in cands:
                 others = [o for o in cands if o is not c and (
-                    o['id'] == c['id'] or same_person(o['name'], c['name']))]
+                    (o['id'] and o['id'] == c['id']) or same_person(o['name'], c['name']))]
                 if others:
                     c['hold'] = ('same ID or same person as: ' + ', '.join(
                         f"{o['name']} ({o['raw_id']})" for o in others) + ' - decide who is right')
+            auto_used = {}
             for c in cands:
                 r = c['r']
                 if c.get('hold'):
                     add('FLAG', c['name'], c['hold'], c['raw_id'])
                     continue
+                if c['auto']:        # next free standard number, counting those given earlier in this same run
+                    prefix = id_prefix(c['dept'], c['year'])
+                    if prefix not in auto_used:      # first free number, read once before anyone here is saved
+                        auto_used[prefix] = int(next_student_id(c['dept'], c['year'])[len(prefix):])
+                    c['id'] = f"{prefix}{auto_used[prefix]:04d}"
+                    auto_used[prefix] += 1
                 parts = c['name'].split(' ', 1)
                 gender = {'male': 'M', 'female': 'F'}.get((r.get('Gender') or '').strip().lower(), 'O')
                 rec = {'id': c['id'], 'department': c['dept'].short_name, 'level': c['level'].name,
@@ -316,8 +342,8 @@ class Command(BaseCommand):
                     user.save()
                     p, _ = StudentProfile.objects.get_or_create(user=user)
                     p.faculty, p.department, p.current_level = c['dept'].faculty, c['dept'], c['level']
-                    p.programme_type, p.program, p.admission_year = 'degree', program, c['year']
-                    p.gender, p.current_semester, p.current_session = gender, 'first', session
+                    p.programme_type, p.program, p.admission_year = c['dept'].faculty.programme_type, program, c['year']
+                    p.gender, p.current_semester, p.current_session = gender, 'first', c['session']
                     p.permanent_address = ' '.join((r.get('Home Address') or '').split())[:100]
                     p.state_of_origin = p.local_government = ''
                     p.save()
