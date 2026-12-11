@@ -3764,3 +3764,108 @@ class RegistrarGpaTests(TestCase):
         self.client.force_login(officer)
         r = self.client.get(reverse('accounts:exam_officer_student_gpas'), {'session': self.s2.id, 'level': self.nce2.id})
         self.assertEqual(r.context['student_gpas'][self.student.id]['remark'], 'Carry over')
+
+
+class ChangePasswordPerPortalTests(TestCase):
+    """Every portal can change its own password, inside its own layout,
+    and goes back to its own dashboard afterwards."""
+
+    PORTALS = {
+        'student': '/dashboard/student-dashboard/',
+        'staff': '/dashboard/staff-dashboard/',
+        'exam_officer': '/accounts/exam-officer/dashboard/',
+        'bursar': '/accounts/bursar/dashboard/',
+        'application_manager': '/accounts/app-manager/dashboard/',
+    }
+    OLD = 'OldPassw0rd!x'
+    NEW = 'Brand-New-Pass-7391'
+
+    def make(self, user_type):
+        return User.objects.create_user(
+            username=f'cp_{user_type}', password=self.OLD, user_type=user_type,
+            is_verified=True, first_name='Test', last_name='User')
+
+    def post(self, **over):
+        data = {'old_password': self.OLD, 'new_password': self.NEW, 'confirm_password': self.NEW}
+        data.update(over)
+        return self.client.post(reverse('accounts:change_password'), data)
+
+    def test_requires_login(self):
+        r = self.client.get(reverse('accounts:change_password'))
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('login', r['Location'])
+
+    def test_page_opens_for_every_portal(self):
+        for user_type in self.PORTALS:
+            self.client.force_login(self.make(user_type))
+            r = self.client.get(reverse('accounts:change_password'))
+            self.assertEqual(r.status_code, 200, user_type)
+            self.assertContains(r, 'name="old_password"', msg_prefix=user_type)
+            self.client.logout()
+
+    def test_page_uses_the_users_own_sidebar(self):
+        self.client.force_login(self.make('bursar'))
+        self.assertContains(self.client.get(reverse('accounts:change_password')), 'Staff Salaries')
+        self.client.force_login(self.make('application_manager'))
+        r = self.client.get(reverse('accounts:change_password'))
+        self.assertContains(r, 'GPA / CGPA')
+        self.assertNotContains(r, 'Staff Salaries')
+
+    def test_success_goes_to_own_dashboard_and_stays_logged_in(self):
+        for user_type, dash in self.PORTALS.items():
+            user = self.make(user_type)
+            self.client.force_login(user)
+            r = self.post()
+            self.assertEqual(r.status_code, 302, user_type)
+            self.assertEqual(r['Location'], dash, user_type)
+            self.assertEqual(self.client.get(reverse('accounts:change_password')).status_code, 200, user_type)
+            user.refresh_from_db()
+            self.assertTrue(user.check_password(self.NEW), user_type)
+            self.assertFalse(user.check_password(self.OLD), user_type)
+            self.client.logout()
+
+    def test_wrong_old_password_changes_nothing(self):
+        user = self.make('bursar')
+        self.client.force_login(user)
+        r = self.post(old_password='not-my-password')
+        self.assertRedirects(r, reverse('accounts:change_password'), fetch_redirect_response=False)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(self.OLD))
+
+    def test_mismatch_changes_nothing(self):
+        user = self.make('application_manager')
+        self.client.force_login(user)
+        self.post(confirm_password='something-else-123')
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(self.OLD))
+
+    def test_weak_passwords_rejected(self):
+        user = self.make('bursar')
+        self.client.force_login(user)
+        for weak in ('12345678', 'short1', 'password'):
+            self.post(new_password=weak, confirm_password=weak)
+            user.refresh_from_db()
+            self.assertTrue(user.check_password(self.OLD), weak)
+
+    def test_empty_fields_do_not_crash(self):
+        user = self.make('bursar')
+        self.client.force_login(user)
+        r = self.client.post(reverse('accounts:change_password'), {})
+        self.assertEqual(r.status_code, 302)
+        user.refresh_from_db()
+        self.assertTrue(user.check_password(self.OLD))
+
+    def test_only_changes_own_password(self):
+        me, other = self.make('bursar'), self.make('application_manager')
+        self.client.force_login(me)
+        self.post()
+        other.refresh_from_db()
+        self.assertTrue(other.check_password(self.OLD))
+
+    def test_sidebar_links_for_bursar_and_registrar(self):
+        url = reverse('accounts:change_password')
+        for user_type, page in (('bursar', 'accounts:bursar_dashboard'),
+                                ('application_manager', 'accounts:app_manager_dashboard')):
+            self.client.force_login(self.make(user_type))
+            self.assertContains(self.client.get(reverse(page)), f'href="{url}"', msg_prefix=user_type)
+            self.client.logout()

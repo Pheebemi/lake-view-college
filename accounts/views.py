@@ -183,15 +183,31 @@ def edit_student_profile(request):
     }
     return render(request, 'accounts/edit_student_profile.html', context)
 
+# Where each kind of user lands after changing their password, and which
+# page layout (sidebar) the change-password screen is drawn inside.
+_PASSWORD_PORTALS = {
+    'bursar': ('accounts:bursar_dashboard', 'layout/bursar_layout.html'),
+    'application_manager': ('accounts:app_manager_dashboard', 'app_manager/base.html'),
+    'exam_officer': ('accounts:exam_officer_dashboard', 'layout/exam_officer_layout.html'),
+    'staff': ('dashboard:staff_dashboard', 'layout/staff_dash_layout.html'),
+}
+_PASSWORD_DEFAULT_PORTAL = ('dashboard:student_dashboard', 'layout/student_dash_layout.html')
+
+
 @login_required
 def change_password(request):
     """
-    Handle password changes for students
+    Change the signed-in user's own password. Used by every portal
+    (student, staff, exam officer, bursar, registrar): the page is drawn in
+    the user's own layout and they go back to their own dashboard afterwards.
     """
+    home_url, base_layout = _PASSWORD_PORTALS.get(
+        request.user.user_type, _PASSWORD_DEFAULT_PORTAL)
+
     if request.method == 'POST':
-        old_password = request.POST.get('old_password')
-        new_password = request.POST.get('new_password')
-        confirm_password = request.POST.get('confirm_password')
+        old_password = request.POST.get('old_password') or ''
+        new_password = request.POST.get('new_password') or ''
+        confirm_password = request.POST.get('confirm_password') or ''
 
         # 1. Basic matching check
         if new_password != confirm_password:
@@ -216,14 +232,17 @@ def change_password(request):
         # 4. Save new password
         user.set_password(new_password)
         user.save()
-        
+
         # 5. Keep user logged in
         update_session_auth_hash(request, user)
-        
-        messages.success(request, 'Your password has been changed successfully!')
-        return redirect('dashboard:student_dashboard')
 
-    return render(request, 'accounts/change_password.html')
+        messages.success(request, 'Your password has been changed successfully!')
+        return redirect(home_url)
+
+    return render(request, 'accounts/change_password.html', {
+        'base_layout': base_layout,
+        'home_url': home_url,
+    })
 
 @login_required
 def staff_profile(request):
