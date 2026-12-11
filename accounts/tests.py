@@ -3869,3 +3869,27 @@ class ChangePasswordPerPortalTests(TestCase):
             self.client.force_login(self.make(user_type))
             self.assertContains(self.client.get(reverse(page)), f'href="{url}"', msg_prefix=user_type)
             self.client.logout()
+
+
+class PasswordEyeTests(TestCase):
+    """Every page with a password box carries the show/hide (eye) script."""
+    LOGIN_PAGES = ['/login/', '/staff/', '/exam/', '/bursar/', '/registrar/', '/manager/', '/applicant/', '/apply/']
+
+    def test_every_login_page_has_a_password_box_and_the_eye_script(self):
+        for path in self.LOGIN_PAGES:
+            r = self.client.get(path)
+            self.assertEqual(r.status_code, 200, path)
+            html = r.content.decode()
+            self.assertIn('type="password"', html, path)
+            self.assertIn('data-password-eye-button', html, path)
+
+    def test_eye_never_submits_the_form_and_hides_again_on_submit(self):
+        html = self.client.get('/login/').content.decode()
+        self.assertIn("btn.type = 'button'", html)
+        self.assertIn("input.type = 'password'", html)
+
+    def test_change_password_and_reset_pages_have_it_too(self):
+        user = User.objects.create_user(username='eye_u', password='Pass-12345-xy', user_type='bursar', is_verified=True)
+        self.client.force_login(user)
+        html = self.client.get(reverse('accounts:change_password')).content.decode()
+        self.assertIn('data-password-eye-button', html)
