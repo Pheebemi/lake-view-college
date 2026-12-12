@@ -3933,6 +3933,26 @@ class CoursesDoNotNeedASessionTests(TestCase):
         self.assertIn('ENG 211', html)
         self.assertIn('ENG 212', html)
 
+    def test_registration_still_works_and_lands_in_the_students_session(self):
+        from .models import PaymentTransaction, CourseRegistration
+        student = StudentProfile.objects.get(user=self.student_user)
+        PaymentTransaction.objects.create(
+            student=student, payment_type='school_fees', amount=Decimal('60000'), reference='REG-SF',
+            status='success', session=self.now.name, semester=student.current_semester)
+        self.client.force_login(self.student_user)
+        page = self.client.get(reverse('accounts:register_courses'))
+        self.assertEqual(page.status_code, 200)
+        html = page.content.decode()
+        self.assertIn('ENG 211', html)   # tagged with an old session
+        self.assertIn('ENG 212', html)   # tagged with no session
+        r = self.client.post(reverse('accounts:register_courses'),
+                             {'courses': [self.tagged_old.id, self.tagged_none.id]})
+        self.assertEqual(r.status_code, 302)
+        regs = CourseRegistration.objects.filter(student=student)
+        self.assertEqual(regs.count(), 2)
+        # registrations belong to the student's CURRENT session, not the course's tag
+        self.assertEqual({x.academic_session_id for x in regs}, {self.now.id})
+
     def test_create_form_has_no_session_box(self):
         self.client.force_login(self.hod)
         html = self.client.get(reverse('accounts:create_course')).content.decode()
