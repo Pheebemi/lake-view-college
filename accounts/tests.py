@@ -3893,3 +3893,67 @@ class PasswordEyeTests(TestCase):
         self.client.force_login(user)
         html = self.client.get(reverse('accounts:change_password')).content.decode()
         self.assertIn('data-password-eye-button', html)
+
+
+class CoursesDoNotNeedASessionTests(TestCase):
+    """A course is not tied to a session: students see it whatever tag it carries,
+    and a new course is created without one."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.faculty = Faculty.objects.create(name='School of NCE', short_name='SNE', programme_type='nce')
+        cls.dept = Department.objects.create(faculty=cls.faculty, name='NCE English', short_name='NCEN')
+        cls.old = make_session('2024/2025', 2024)
+        cls.now = make_session('2026/2027', 2026, active=True)
+        cls.nce2, _ = Level.objects.get_or_create(name='NCE2', defaults={'display_name': 'NCE 2', 'order': 4, 'programme_type': 'nce'})
+        user = User.objects.create_user(username='LCE/NCE/NCEN/25/0001', password='Test12345!', user_type='student',
+                                        first_name='Ada', last_name='Lee', id_number='LCE/NCE/NCEN/25/0001', is_verified=True)
+        StudentProfile.objects.update_or_create(user=user, defaults=dict(
+            programme_type='nce', gender='F', faculty=cls.faculty, department=cls.dept, program='nce',
+            admission_year='2025', current_level=cls.nce2, current_session=cls.now,
+            state_of_origin='Taraba', local_government='Jalingo'))
+        cls.student_user = user
+        cls.tagged_old = Course.objects.create(code='ENG 211', title='Tagged old', credits=2, semester='first', academic_session=cls.old)
+        cls.tagged_none = Course.objects.create(code='ENG 212', title='Tagged none', credits=2, semester='second')
+        for c in (cls.tagged_old, cls.tagged_none):
+            CourseOffering.objects.create(course=c, department=cls.dept, level=cls.nce2)
+        hod = User.objects.create_user(username='hod1', password='Test12345!', user_type='staff', is_verified=True,
+                                       first_name='Head', last_name='Dept')
+        StaffProfile.objects.update_or_create(user=hod, defaults=dict(
+            department=cls.dept, faculty=cls.faculty, is_head_of_department=True,
+            staff_id='LCE/STF/9001', staff_type='academic', qualification='MSc',
+            date_employed=datetime.date(2020, 1, 1)))
+        cls.hod = hod
+
+    def test_my_courses_shows_courses_whatever_session_they_carry(self):
+        self.client.force_login(self.student_user)
+        r = self.client.get(reverse('accounts:student_courses'))
+        self.assertEqual(r.status_code, 200)
+        html = r.content.decode()
+        self.assertIn('ENG 211', html)
+        self.assertIn('ENG 212', html)
+
+    def test_create_form_has_no_session_box(self):
+        self.client.force_login(self.hod)
+        html = self.client.get(reverse('accounts:create_course')).content.decode()
+        self.assertNotIn('name="academic_session"', html)
+        self.assertIn('name="semester"', html)
+
+    def test_course_is_created_without_a_session(self):
+        self.client.force_login(self.hod)
+        r = self.client.post(reverse('accounts:create_course'), {
+            'code': 'ENG 299', 'title': 'No session', 'description': '', 'credits': '2', 'semester': 'first',
+            'departments': [self.dept.id], 'levels': [self.nce2.id]})
+        self.assertEqual(r.status_code, 302)
+        course = Course.objects.get(code='ENG 299')
+        self.assertIsNone(course.academic_session)
+        self.assertTrue(CourseOffering.objects.filter(course=course, department=self.dept, level=self.nce2).exists())
+
+    def test_manage_page_has_no_session_column_or_filter(self):
+        self.client.force_login(self.hod)
+        r = self.client.get(reverse('accounts:manage_courses'))
+        self.assertEqual(r.status_code, 200)
+        html = r.content.decode()
+        self.assertNotIn('filter-session', html)
+        self.assertNotIn('All Sessions', html)
+        self.assertIn('ENG 211', html)

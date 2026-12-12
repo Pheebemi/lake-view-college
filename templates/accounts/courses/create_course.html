@@ -65,16 +65,6 @@
                                 <option value="second">Second Semester</option>
                             </select>
                         </div>
-                        <div>
-                            <label class="block text-sm font-medium text-gray-700 mb-2">Academic Session</label>
-                            <select name="academic_session" required class="w-full rounded-xl border border-gray-300 px-4 py-2.5 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 transition bg-white">
-                                {% for session in academic_sessions %}
-                                <option value="{{ session.id }}" {% if session.is_active %}selected{% endif %}>
-                                    {{ session.name }}{% if session.is_active %} (Active){% endif %}
-                                </option>
-                                {% endfor %}
-                            </select>
-                        </div>
                     </div>
 
                     <!-- Department and Level Selection -->

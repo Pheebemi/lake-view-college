@@ -31,7 +31,6 @@ def create_course(request):
             description=request.POST.get('description'),
             credits=request.POST.get('credits'),
             semester=request.POST.get('semester'),
-            academic_session_id=request.POST.get('academic_session'),
             created_by=request.user
         )
 
@@ -111,7 +110,6 @@ def manage_courses(request):
     # Read filter query params
     filter_semester = request.GET.get('semester', '')
     filter_level = request.GET.get('level', '')
-    filter_session = request.GET.get('session', '')
     filter_status = request.GET.get('status', '')
     filter_department = request.GET.get('department', '') if is_admin else ''
 
@@ -120,8 +118,6 @@ def manage_courses(request):
         course_offerings = course_offerings.filter(course__semester=filter_semester)
     if filter_level:
         course_offerings = course_offerings.filter(level__id=filter_level)
-    if filter_session:
-        course_offerings = course_offerings.filter(course__academic_session__id=filter_session)
     if filter_status == 'active':
         course_offerings = course_offerings.filter(course__is_active=True)
     elif filter_status == 'inactive':
@@ -175,7 +171,6 @@ def manage_courses(request):
         # Current filter selections (to preserve state)
         'filter_semester': filter_semester,
         'filter_level': filter_level,
-        'filter_session': filter_session,
         'filter_status': filter_status,
         'filter_department': filter_department,
         'layout_template': 'layout/admin_dash_layout.html' if is_admin else 'layout/staff_dash_layout.html',

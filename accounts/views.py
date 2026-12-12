@@ -734,7 +734,6 @@ def student_courses(request):
         course_offerings = CourseOffering.objects.filter(
             department=student.department,
             level=student.current_level,
-            course__academic_session=student.current_session,
             course__is_active=True,
             is_active=True
         ).select_related('course').order_by('course__semester', 'course__code')
