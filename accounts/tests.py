@@ -3977,3 +3977,153 @@ class CoursesDoNotNeedASessionTests(TestCase):
         self.assertNotIn('filter-session', html)
         self.assertNotIn('All Sessions', html)
         self.assertIn('ENG 211', html)
+
+
+class ProvostPortalTests(TestCase):
+    """The provost sees students and results, view only. Nobody else gets in, and nothing can be changed."""
+    make_student = classmethod(StudentResultsTests.make_student.__func__)
+    add_result = StudentResultsTests.add_result
+    seed_three_semesters = StudentResultsTests.seed_three_semesters
+
+    @classmethod
+    def setUpTestData(cls):
+        StudentResultsTests.setUpTestData.__func__(cls)
+        cls.provost = User.objects.create_user(username='prov', password='Pass-12345-xy', user_type='provost',
+                                               is_verified=True, first_name='Pro', last_name='Vost')
+        cls.pages = {
+            'dashboard': reverse('accounts:provost_dashboard'),
+            'students': reverse('accounts:provost_students'),
+            'student': reverse('accounts:provost_student', args=[cls.student.id]),
+            'results': reverse('accounts:provost_results'),
+            'gpa': reverse('accounts:provost_gpa'),
+        }
+
+    def setUp(self):
+        from django.core.cache import cache
+        cache.clear()
+
+    # ---- who can get in
+    def test_login_page_and_provost_can_sign_in(self):
+        self.assertEqual(self.client.get('/provost/').status_code, 200)
+        r = self.client.post('/provost/', {'username': 'prov', 'password': 'Pass-12345-xy'})
+        self.assertRedirects(r, self.pages['dashboard'], fetch_redirect_response=False)
+
+    def test_other_account_types_cannot_sign_in_here(self):
+        for t in ('student', 'staff', 'bursar', 'exam_officer', 'application_manager'):
+            User.objects.create_user(username=f'x_{t}', password='Pass-12345-xy', user_type=t, is_verified=True)
+            self.client.logout()
+            r = self.client.post('/provost/', {'username': f'x_{t}', 'password': 'Pass-12345-xy'})
+            self.assertEqual(r.status_code, 200, t)
+            self.assertNotIn('_auth_user_id', self.client.session, t)
+
+    def test_nobody_else_can_open_provost_pages(self):
+        for t in ('student', 'staff', 'bursar', 'exam_officer', 'application_manager', 'admin', 'applicant'):
+            self.client.force_login(User.objects.create_user(username=f'y_{t}', password='x', user_type=t, is_verified=True))
+            for name, url in self.pages.items():
+                r = self.client.get(url)
+                self.assertEqual(r.status_code, 302, f'{t} {name}')
+                self.assertIn('/provost/', r['Location'], f'{t} {name}')
+            self.client.logout()
+        for name, url in self.pages.items():
+            self.assertEqual(self.client.get(url).status_code, 302, f'anonymous {name}')
+
+    def test_provost_cannot_open_other_portals(self):
+        self.client.force_login(self.provost)
+        for url in (reverse('accounts:bursar_dashboard'), reverse('accounts:bursar_payroll'),
+                    reverse('accounts:bursar_staff_salaries'), reverse('accounts:registrar_payments'),
+                    reverse('accounts:registrar_staff'), reverse('accounts:registrar_create_staff'),
+                    reverse('accounts:exam_officer_dashboard'), reverse('accounts:app_manager_dashboard')):
+            r = self.client.get(url)
+            self.assertNotEqual(r.status_code, 200, url)
+
+    # ---- what the provost sees
+    def test_every_page_opens(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.provost)
+        for name, url in self.pages.items():
+            self.assertEqual(self.client.get(url).status_code, 200, name)
+
+    def test_dashboard_counts(self):
+        self.client.force_login(self.provost)
+        r = self.client.get(self.pages['dashboard'])
+        self.assertEqual(r.context['total_students'], StudentProfile.objects.count())
+        self.assertEqual(r.context['nce_students'], StudentProfile.objects.filter(programme_type='nce').count())
+        self.assertContains(r, 'Students by department')
+
+    def test_students_list_links_to_the_student_record(self):
+        self.client.force_login(self.provost)
+        r = self.client.get(self.pages['students'])
+        self.assertContains(r, self.student.user.id_number)
+        self.assertContains(r, f'href="{self.pages["student"]}"')
+
+    def test_registrar_student_list_is_unchanged(self):
+        reg = User.objects.create_user(username='reg2', password='x', user_type='application_manager', is_verified=True)
+        self.client.force_login(reg)
+        r = self.client.get(reverse('accounts:registrar_students'))
+        self.assertEqual(r.status_code, 200)
+        self.assertNotContains(r, '/provost/')
+        self.assertContains(r, 'Registrar')
+
+    def test_student_record_shows_grades_not_scores(self):
+        import re
+        self.seed_three_semesters()
+        recalculate_gpas(Course.objects.get(code='BED211'), self.s2)
+        self.client.force_login(self.provost)
+        r = self.client.get(self.pages['student'])
+        html = r.content.decode()
+        self.assertContains(r, 'BED211')
+        self.assertContains(r, 'BED212')
+        self.assertEqual(r.context['failed'], 1)
+        text = re.sub(r'<(script|style).*?</\1>', ' ', html, flags=re.S)
+        text = re.sub(r'<[^>]+>', ' ', text)
+        for score in ('28', '62', '90', '25', '35', '41'):
+            self.assertIsNone(re.search(rf'\b{score}(\.0)?\b', text), score)
+        self.assertNotIn('Test score', html)
+
+    def test_student_record_with_no_results_and_unknown_student(self):
+        self.client.force_login(self.provost)
+        self.assertContains(self.client.get(self.pages['student']), 'No results recorded')
+        self.assertEqual(self.client.get(reverse('accounts:provost_student', args=[999999])).status_code, 404)
+
+    def test_results_sheet_matches_the_registrars(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.provost)
+        q = {'session': self.s2.id, 'department': self.dept.id, 'level': self.nce2.id}
+        row = self.client.get(self.pages['results'], q).context['rows'][0]
+        self.assertEqual((row['passed'], row['failed'], row['remark']), ('BED211(A)', 'BED212(F)', 'Carry over'))
+
+    # ---- view only, and nothing sensitive
+    def test_view_only_no_money_no_staff_no_editing(self):
+        self.seed_three_semesters()
+        self.client.force_login(self.provost)
+        for name, url in self.pages.items():
+            html = self.client.get(url).content.decode()
+            for banned in ('Payroll', 'Staff Salaries', 'Create staff', 'Make head', 'Make student', 'Create Student',
+                           'Upload Result', 'name="test_score"', 'name="exam_score"'):
+                self.assertNotIn(banned, html, f'{name}: {banned}')
+
+    def test_posting_to_provost_pages_changes_nothing(self):
+        self.seed_three_semesters()
+        before = (Result.objects.count(), StudentProfile.objects.count(), User.objects.count())
+        self.client.force_login(self.provost)
+        for url in self.pages.values():
+            self.client.post(url, {'first_name': 'Hacked', 'department': 1, 'grade': 'A'})
+        self.assertEqual((Result.objects.count(), StudentProfile.objects.count(), User.objects.count()), before)
+        self.student.user.refresh_from_db()
+        self.assertNotEqual(self.student.user.first_name, 'Hacked')
+
+    def test_logout_goes_back_to_provost_login(self):
+        self.client.force_login(self.provost)
+        r = self.client.get(reverse('accounts:logout'))
+        self.assertRedirects(r, '/provost/', fetch_redirect_response=False)
+
+    def test_provost_can_change_own_password(self):
+        self.client.force_login(self.provost)
+        page = self.client.get(reverse('accounts:change_password'))
+        self.assertEqual(page.status_code, 200)
+        self.assertContains(page, 'Provost')
+        r = self.client.post(reverse('accounts:change_password'), {
+            'old_password': 'Pass-12345-xy', 'new_password': 'Brand-New-Pass-7391', 'confirm_password': 'Brand-New-Pass-7391'})
+        self.assertRedirects(r, self.pages['dashboard'], fetch_redirect_response=False)
+        self.provost.refresh_from_db()
+        self.assertTrue(self.provost.check_password('Brand-New-Pass-7391'))

@@ -1,0 +1,59 @@
+{% extends 'provost/base.html' %}
+
+{% block title %}{{ student.user.get_full_name }}{% endblock %}
+{% block page_title %}Student record{% endblock %}
+
+{% block manager_content %}
+<div class="space-y-6">
+    <a href="{% url 'accounts:provost_students' %}" class="text-sm font-medium text-indigo-700 hover:underline">&larr; Back to students</a>
+
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-6">
+        <h2 class="text-xl font-bold text-gray-900">{{ student.user.get_full_name }}</h2>
+        <p class="font-mono text-sm text-gray-600 mt-1">{{ student.user.id_number }}</p>
+        <dl class="grid grid-cols-2 lg:grid-cols-4 gap-4 mt-5 text-sm">
+            <div><dt class="text-gray-500">Programme</dt><dd class="font-medium text-gray-900">{{ student.get_programme_type_display }}</dd></div>
+            <div><dt class="text-gray-500">Department</dt><dd class="font-medium text-gray-900">{{ student.department.name }}</dd></div>
+            <div><dt class="text-gray-500">Level</dt><dd class="font-medium text-gray-900">{{ student.current_level.display_name }}</dd></div>
+            <div><dt class="text-gray-500">Session</dt><dd class="font-medium text-gray-900">{{ student.current_session.name|default:"-" }}</dd></div>
+            <div><dt class="text-gray-500">Admission year</dt><dd class="font-medium text-gray-900">{{ student.admission_year|default:"-" }}</dd></div>
+            <div><dt class="text-gray-500">Gender</dt><dd class="font-medium text-gray-900">{{ student.get_gender_display|default:"-" }}</dd></div>
+            <div><dt class="text-gray-500">State / LGA</dt><dd class="font-medium text-gray-900">{{ student.state_of_origin|default:"-" }} / {{ student.local_government|default:"-" }}</dd></div>
+            <div><dt class="text-gray-500">Contact</dt><dd class="font-medium text-gray-900">{{ student.user.email|default:"-" }}{% if student.user.phone_number %}<br>{{ student.user.phone_number }}{% endif %}</dd></div>
+        </dl>
+        <div class="flex gap-6 mt-5 text-sm">
+            <p><span class="text-gray-500">CGPA:</span> <span class="font-semibold text-gray-900">{% if cgpa is not None %}{{ cgpa }}{% else %}-{% endif %}</span></p>
+            <p><span class="text-gray-500">Failed courses:</span> <span class="font-semibold {% if failed %}text-red-700{% else %}text-gray-900{% endif %}">{{ failed }}</span></p>
+        </div>
+    </div>
+
+    {% for t in terms %}
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 overflow-hidden">
+        <div class="bg-gray-50 px-6 py-3 border-b border-gray-200 flex flex-wrap items-center justify-between gap-2">
+            <h3 class="font-semibold text-gray-800">{{ t.session.name }} &middot; {{ t.semester }}{% if t.level %} &middot; {{ t.level.display_name }}{% endif %}</h3>
+            {% if t.gpa %}<span class="text-sm text-gray-600">GPA {{ t.gpa.gpa }} &middot; CGPA {{ t.gpa.cgpa }}</span>{% endif %}
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-gray-200 text-sm">
+                <thead class="bg-gray-50 text-xs uppercase text-gray-500">
+                    <tr><th class="px-4 py-2 text-left">Code</th><th class="px-4 py-2 text-left">Course</th><th class="px-4 py-2 text-center">Credits</th><th class="px-4 py-2 text-center">Grade</th><th class="px-4 py-2 text-center">Point</th><th class="px-4 py-2 text-center">Remark</th></tr>
+                </thead>
+                <tbody class="divide-y divide-gray-100">
+                    {% for r in t.rows %}
+                    <tr>
+                        <td class="px-4 py-2 font-mono text-xs text-gray-700">{{ r.code }}</td>
+                        <td class="px-4 py-2 text-gray-900">{{ r.title }}</td>
+                        <td class="px-4 py-2 text-center text-gray-700">{{ r.credits }}</td>
+                        <td class="px-4 py-2 text-center font-semibold {% if r.grade == 'F' %}text-red-700{% else %}text-gray-900{% endif %}">{{ r.grade }}</td>
+                        <td class="px-4 py-2 text-center text-gray-700">{{ r.grade_point }}</td>
+                        <td class="px-4 py-2 text-center text-gray-700">{{ r.remark }}</td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% empty %}
+    <div class="bg-white rounded-2xl shadow-md border border-gray-100 p-10 text-center text-gray-500">No results recorded for this student yet.</div>
+    {% endfor %}
+</div>
+{% endblock %}

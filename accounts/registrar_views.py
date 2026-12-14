@@ -81,9 +81,8 @@ def registrar_payments(request):
     return render(request, 'app_manager/payments.html', context)
 
 
-@_registrar
-def registrar_students(request):
-    """All students, read-only, with filters."""
+def students_page(request, base_layout='app_manager/base.html', detail_url_name=None):
+    """All students, read-only, with filters. Shared by the registrar and provost portals."""
     f = {k: (request.GET.get(k) or '').strip() for k in ('department', 'level', 'programme', 'session', 'q')}
     students = StudentProfile.objects.select_related('user', 'department', 'current_level', 'current_session')
     if f['department'].isdigit():
@@ -101,6 +100,7 @@ def registrar_students(request):
     qs = request.GET.copy()
     qs.pop('page', None)
     return render(request, 'app_manager/students.html', {
+        'base_layout': base_layout, 'detail_url_name': detail_url_name,
         'page_obj': Paginator(students, 50).get_page(request.GET.get('page')),
         'filters': f, 'filter_qs': qs.urlencode(),
         'departments': Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN')
@@ -112,8 +112,7 @@ def registrar_students(request):
     })
 
 
-@_registrar
-def registrar_results(request):
+def results_page(request, base_layout='app_manager/base.html'):
     """The results sheet for any department and level: passed courses, failed courses and the remark.
     View only, and grades only: test/exam scores are not shown here."""
     departments = Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN') \
@@ -133,13 +132,13 @@ def registrar_results(request):
     elif department and level and level.programme_type != department.faculty.programme_type:
         messages.error(request, f"{level.display_name} is not a {department.faculty.get_programme_type_display()} level.")
     return render(request, 'app_manager/results.html', {
+        'base_layout': base_layout,
         'departments': departments, 'levels': levels, 'sessions': sessions, 'selected_session': session,
         'selected_department': department, 'selected_level': level, 'filter_semester': semester,
         'filter_department': dept_id, 'filter_level': level_id, 'rows': rows})
 
 
-@_registrar
-def registrar_gpa(request):
+def gpa_page(request, base_layout='app_manager/base.html'):
     """Semester GPA, CGPA, class and remark for any session, department and level. View only."""
     departments = Department.objects.exclude(short_name__iexact='SCREENING').exclude(faculty__short_name='ADMIN') \
         .select_related('faculty').order_by('faculty__name', 'name')
@@ -152,10 +151,26 @@ def registrar_gpa(request):
     level = levels.filter(id=level_id).first() if level_id.isdigit() else None
     rows = gpa_sheet_rows(session, level.id if level else '', department.id if department else '') if session else {}
     return render(request, 'app_manager/gpa.html', {
+        'base_layout': base_layout,
         'departments': departments, 'levels': levels, 'sessions': sessions, 'selected_session': session,
         'selected_department': department, 'selected_level': level,
         'filter_department': dept_id if department else '', 'filter_level': level_id if level else '',
         'rows': list(rows.values())})
+
+
+@_registrar
+def registrar_students(request):
+    return students_page(request)
+
+
+@_registrar
+def registrar_results(request):
+    return results_page(request)
+
+
+@_registrar
+def registrar_gpa(request):
+    return gpa_page(request)
 
 
 @_registrar

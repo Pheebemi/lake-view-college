@@ -14,6 +14,7 @@ class User(AbstractUser):
         ('applicant', 'Applicant'),
         ('application_manager', 'Registrar'),
         ('bursar', 'Bursar'),
+        ('provost', 'Provost'),
     )
 
     user_type = models.CharField(max_length=25, choices=USER_TYPE_CHOICES)

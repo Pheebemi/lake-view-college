@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, course_views, app_manager_views, exam_officer_views, bursar_views, registrar_views
+from . import views, course_views, app_manager_views, exam_officer_views, bursar_views, registrar_views, provost_views
 
 
 app_name = 'accounts'
@@ -36,6 +36,11 @@ urlpatterns = [
     path('app-manager/applicants/<int:applicant_id>/', app_manager_views.applicant_detail, name='app_manager_applicant_detail'),
     path('app-manager/applicants/<int:applicant_id>/make-student/', app_manager_views.app_manager_convert_applicant, name='app_manager_convert_applicant'),
     path('app-manager/documents/', app_manager_views.app_manager_documents, name='app_manager_documents'),
+    path('provost/dashboard/', provost_views.provost_dashboard, name='provost_dashboard'),
+    path('provost/students/', provost_views.provost_students, name='provost_students'),
+    path('provost/students/<int:pk>/', provost_views.provost_student, name='provost_student'),
+    path('provost/results/', provost_views.provost_results, name='provost_results'),
+    path('provost/gpa/', provost_views.provost_gpa, name='provost_gpa'),
     path('app-manager/payments/', registrar_views.registrar_payments, name='registrar_payments'),
     path('app-manager/students/', registrar_views.registrar_students, name='registrar_students'),
     path('app-manager/results/', registrar_views.registrar_results, name='registrar_results'),

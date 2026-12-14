@@ -1,4 +1,4 @@
-{% extends 'app_manager/base.html' %}
+{% extends base_layout|default:'app_manager/base.html' %}
 
 {% block title %}Students{% endblock %}
 {% block page_title %}Students{% endblock %}
@@ -53,7 +53,7 @@
                 <tbody class="divide-y divide-gray-100">
                     {% for s in page_obj %}
                     <tr class="hover:bg-gray-50">
-                        <td class="px-4 py-3 font-medium text-gray-900">{{ s.user.get_full_name|default:"-" }}</td>
+                        <td class="px-4 py-3 font-medium text-gray-900">{% if detail_url_name %}<a href="{% url detail_url_name s.id %}" class="text-blue-700 hover:underline">{{ s.user.get_full_name|default:"-" }}</a>{% else %}{{ s.user.get_full_name|default:"-" }}{% endif %}</td>
                         <td class="px-4 py-3 font-mono text-xs text-gray-700">{{ s.user.id_number }}</td>
                         <td class="px-4 py-3 text-gray-700">{{ s.department.name }}</td>
                         <td class="px-4 py-3 text-gray-700">{{ s.current_level.display_name }}</td>

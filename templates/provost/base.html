@@ -1,0 +1,30 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Provost - LakeView College{% endblock %}
+
+{% block content %}
+<main>
+    <div id="main-wrapper" class="flex">
+
+        {% include 'includes/provost-sidebar.html' %}
+
+        <div class="flex-1 w-full min-w-0 page-wrapper overflow-hidden xl:ml-[270px]">
+            <main class="h-full overflow-y-auto max-w-full pt-4 pb-8 bg-gradient-to-br from-gray-50 to-gray-100">
+                <div class="p-6 space-y-6">
+
+                    <div class="bg-gradient-to-r from-indigo-600 via-indigo-700 to-indigo-900 rounded-2xl p-8 text-white shadow-xl">
+                        <h1 class="text-2xl md:text-3xl font-bold mb-1">{% block page_title %}Dashboard{% endblock %}</h1>
+                        <p class="text-indigo-100 text-lg">Provost Portal &mdash; Students and Results</p>
+                    </div>
+
+                    {% block manager_content %}{% endblock %}
+                </div>
+            </main>
+        </div>
+    </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+{% block scripts %}{% endblock %}
+{% endblock %}

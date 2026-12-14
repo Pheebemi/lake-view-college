@@ -100,6 +100,8 @@ def logout_user(request):
         return redirect('exam_officer_login')
     elif user_type == 'bursar':
         return redirect('bursar_login')
+    elif user_type == 'provost':
+        return redirect('provost_login')
     else:
         return redirect('student_login')
 
@@ -188,6 +190,7 @@ def edit_student_profile(request):
 _PASSWORD_PORTALS = {
     'bursar': ('accounts:bursar_dashboard', 'layout/bursar_layout.html'),
     'application_manager': ('accounts:app_manager_dashboard', 'app_manager/base.html'),
+    'provost': ('accounts:provost_dashboard', 'provost/base.html'),
     'exam_officer': ('accounts:exam_officer_dashboard', 'layout/exam_officer_layout.html'),
     'staff': ('dashboard:staff_dashboard', 'layout/staff_dash_layout.html'),
 }
