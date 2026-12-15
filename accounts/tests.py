@@ -4127,3 +4127,163 @@ class ProvostPortalTests(TestCase):
         self.assertRedirects(r, self.pages['dashboard'], fetch_redirect_response=False)
         self.provost.refresh_from_db()
         self.assertTrue(self.provost.check_password('Brand-New-Pass-7391'))
+
+
+class UploadCourseListTests(TestCase):
+    """upload_course_list: preview changes nothing, commit adds courses and offerings, nothing is ever overwritten."""
+
+    @classmethod
+    def setUpTestData(cls):
+        nce = Faculty.objects.create(name='NCE Education', short_name='NCE', programme_type='nce')
+        deg = Faculty.objects.create(name='Faculty of Arts', short_name='ART', programme_type='degree')
+        cls.pc = Department.objects.create(faculty=nce, name='Pol and CRS', short_name='NCPC')
+        cls.ps = Department.objects.create(faculty=nce, name='Pol and English', short_name='NCPS')
+        cls.be = Department.objects.create(faculty=nce, name='Business Ed', short_name='NCBE')
+        cls.pol = Department.objects.create(faculty=deg, name='Political Science', short_name='POL')
+        cls.nce2, _ = Level.objects.get_or_create(name='NCE2', defaults={'display_name': 'NCE 2', 'order': 4, 'programme_type': 'nce'})
+        cls.l200, _ = Level.objects.get_or_create(name='200', defaults={'display_name': '200 Level', 'order': 12, 'programme_type': 'degree'})
+
+    HEAD = 'code,title,credits,semester,departments,hold,note\n'
+
+    def run_csv(self, body, commit=False, level='NCE2'):
+        import os, tempfile
+        from io import StringIO
+        from django.core.management import call_command
+        with tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False, encoding='utf-8') as f:
+            f.write(self.HEAD + body)
+        out = StringIO()
+        try:
+            call_command('upload_course_list', f.name, level=level, commit=commit, stdout=out)
+        finally:
+            os.unlink(f.name)
+        return out.getvalue()
+
+    def test_preview_saves_nothing_and_commit_saves(self):
+        body = 'POL 211,Intro to Classical Political Thought,1,first,NCPC;NCPS,,\nPOL 221,Modern Political Thought,1,second,NCPC,,\n'
+        out = self.run_csv(body)
+        self.assertIn('PREVIEW ONLY', out)
+        self.assertEqual((Course.objects.count(), CourseOffering.objects.count()), (0, 0))
+        out = self.run_csv(body, commit=True)
+        self.assertIn('Done - saved.', out)
+        self.assertEqual(Course.objects.count(), 2)
+        self.assertEqual(CourseOffering.objects.count(), 3)             # one course offered to two departments
+        c = Course.objects.get(code='POL 211')
+        self.assertEqual((c.credits, c.semester, c.is_active), (1, 'first', True))
+        self.assertIsNone(c.academic_session)
+        self.assertEqual(set(c.offerings.values_list('department__short_name', flat=True)), {'NCPC', 'NCPS'})
+
+    def test_preview_matches_the_real_run(self):
+        body = 'POL 211,Intro,1,first,NCPC;NCPS,,\nPOL 212,Second,2,first,NCBE,,\n'
+        preview = self.run_csv(body)
+        real = self.run_csv(body, commit=True)
+        for line in ('Courses:   2 new', 'Offerings: 3 new'):
+            self.assertIn(line, preview)
+            self.assertIn(line, real)
+
+    def test_running_twice_adds_nothing(self):
+        body = 'POL 211,Intro to Classical Political Thought,1,first,NCPC;NCPS,,\n'
+        self.run_csv(body, commit=True)
+        out = self.run_csv(body, commit=True)
+        self.assertIn('Courses:   0 new, 1 already there', out)
+        self.assertIn('Offerings: 0 new, 2 already there', out)
+        self.assertEqual((Course.objects.count(), CourseOffering.objects.count()), (1, 2))
+
+    def test_existing_course_is_reused_whatever_the_spacing_and_never_changed(self):
+        old = Course.objects.create(code='POL211 ', title='Introduction to Classical Political Thought', credits=3, semester='first')
+        CourseOffering.objects.create(course=old, department=self.pc, level=self.nce2)
+        out = self.run_csv('POL 211,Introduction to Classical Political Thought,1,first,NCPC;NCPS,,\n', commit=True)
+        self.assertEqual(Course.objects.count(), 1)
+        old.refresh_from_db()
+        self.assertEqual((old.code, old.credits), ('POL211 ', 3))      # untouched, even though the file says 1
+        self.assertEqual(CourseOffering.objects.filter(course=old).count(), 2)   # only the missing offering was added
+        self.assertIn('Offerings: 1 new, 1 already there', out)
+
+    def test_code_owned_by_another_programme_gets_its_own_suffixed_code(self):
+        deg = Course.objects.create(code='POL 211', title='Degree Political Theory', credits=3, semester='first')
+        CourseOffering.objects.create(course=deg, department=self.pol, level=self.l200)
+        self.run_csv('POL 211,Intro to Classical Political Thought,1,first,NCPC,,\n', commit=True)
+        deg.refresh_from_db()
+        self.assertEqual(deg.title, 'Degree Political Theory')
+        new = Course.objects.get(code='POL 211_NCE')
+        self.assertEqual(new.title, 'Intro to Classical Political Thought')
+        self.assertEqual(list(new.offerings.values_list('department__short_name', flat=True)), ['NCPC'])
+        self.assertFalse(CourseOffering.objects.filter(course=deg, department=self.pc).exists())
+        self.run_csv('POL 211,Intro to Classical Political Thought,1,first,NCPS,,\n', commit=True)   # reuses the _NCE one
+        self.assertEqual(Course.objects.filter(code__startswith='POL 211').count(), 2)
+
+    def test_same_programme_code_with_a_different_title_is_held(self):
+        other = Course.objects.create(code='POL 211', title='Totally Different Subject Here', credits=2, semester='first')
+        CourseOffering.objects.create(course=other, department=self.ps, level=self.nce2)
+        out = self.run_csv('POL 211,Introduction to Classical Political Thought,1,first,NCPC,,\n', commit=True)
+        self.assertIn('Held back: 1', out)
+        self.assertIn('already used by a different course', out)
+        self.assertEqual(Course.objects.count(), 1)
+
+    def test_bad_rows_are_held_and_good_rows_still_go(self):
+        body = (
+            'OK 101,Good course,2,first,NCPC,,\n'
+            'BAD 1,No credits,,first,NCPC,,\n'
+            'BAD 2,Bad semester,2,third,NCPC,,\n'
+            'BAD 3,No department,2,first,,,\n'
+            'BAD 4,Unknown department,2,first,NOPE,,\n'
+            'BAD 5,Degree department,2,first,POL,,\n'
+            'BAD 6,On hold,2,first,NCPC,waiting for the exam officer,\n'
+            'BAD 7,Silly credits,99,first,NCPC,,\n'
+        )
+        out = self.run_csv(body, commit=True)
+        self.assertEqual(list(Course.objects.values_list('code', flat=True)), ['OK 101'])
+        self.assertIn('Held back: 7', out)
+        for why in ('credits is missing', 'semester must be first or second', 'no department given',
+                    "department 'NOPE' not found", "department 'POL' not found", 'waiting for the exam officer',
+                    'not sensible'):
+            self.assertIn(why, out)
+
+    def test_all_means_every_department_of_that_programme_only(self):
+        self.run_csv('GSE 211,General English III,1,first,ALL,,\n', commit=True)
+        got = set(CourseOffering.objects.values_list('department__short_name', flat=True))
+        self.assertEqual(got, {'NCPC', 'NCPS', 'NCBE'})                 # not the degree department
+
+    def test_level_must_exist_and_file_must_have_the_columns(self):
+        from django.core.management import CommandError
+        with self.assertRaises(CommandError):
+            self.run_csv('X 1,T,1,first,NCPC,,\n', level='NOPE')
+        import os, tempfile
+        from django.core.management import call_command
+        with tempfile.NamedTemporaryFile('w', suffix='.csv', delete=False) as f:
+            f.write('code,title\nX 1,T\n')
+        try:
+            with self.assertRaises(CommandError):
+                call_command('upload_course_list', f.name, level='NCE2')
+        finally:
+            os.unlink(f.name)
+
+    def test_the_real_nce2_list(self):
+        """The packaged NCE 2 list: 58 courses ready, 34 on hold, nothing duplicated."""
+        import csv, os
+        from django.conf import settings
+        path = os.path.join(settings.BASE_DIR, 'accounts', 'data', 'nce2_courses.csv')
+        with open(path, newline='', encoding='utf-8') as f:
+            rows = list(csv.DictReader(f))
+        codes = [r['code'].replace(' ', '').upper() for r in rows]
+        self.assertEqual(len(codes), len(set(codes)), 'a course appears twice in the list')
+        live = [r for r in rows if not r['hold']]
+        self.assertEqual((len(rows), len(live)), (92, 58))
+        # every hold has a reason, and every live row is complete
+        for r in live:
+            self.assertTrue(r['credits'] and r['departments'] and r['semester'] in ('first', 'second'), r['code'])
+        # run it against departments carrying the real short codes
+        nce = Faculty.objects.get(short_name='NCE')
+        for short in ('NCEN', 'NCHA', 'NCIS', 'NCMU', 'NCSC'):
+            Department.objects.create(faculty=nce, name=short, short_name=short)
+        from io import StringIO
+        from django.core.management import call_command
+        out = StringIO()
+        call_command('upload_course_list', path, level='NCE2', commit=True, stdout=out)
+        text = out.getvalue()
+        self.assertIn('Held back: 34', text)
+        self.assertEqual(Course.objects.count(), 58)
+        self.assertEqual(CourseOffering.objects.filter(level=self.nce2).values('course', 'department').distinct().count(),
+                         CourseOffering.objects.count())
+        again = StringIO()
+        call_command('upload_course_list', path, level='NCE2', commit=True, stdout=again)
+        self.assertIn('Courses:   0 new, 58 already there', again.getvalue())
