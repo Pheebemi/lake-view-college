@@ -34,21 +34,21 @@ HAU 215,Ajami Form of Writing Hausa,1,first,NCHA;NCMU,,credits add to 6 but the 
 HAU 221,Hausa Orthography,2,second,NCHA;NCMU,,
 HAU 222,Translation (Theory and Practice),2,second,NCHA;NCMU,,
 HAU 223,Modern Methods of Teaching Hausa,1,second,NCHA;NCMU,,
-FLS1 211,Phonology of Fulfulde,2,first,,no Fulfulde department in the system yet,
-FLS1 212,Methodology of Teaching Fulfulde II,2,first,,no Fulfulde department in the system yet,
-FLS1 213,Morphology and Syntax of Fulfulde,2,first,,no Fulfulde department in the system yet,
-FLS1 221,Fulfulde Prose,1,second,,no Fulfulde department in the system yet,
-FLS1 222,Translation (Theory and Practice),1,second,,no Fulfulde department in the system yet,
-FLS1 223,Fulfulde Composition,2,second,,no Fulfulde department in the system yet,
-ARB 211,Acculturation,2,first,,no Arabic department in the system yet,credits add to 5 but the book total says 4
-ARB 212,Arabic Language Methods,1,first,,no Arabic department in the system yet,credits add to 5 but the book total says 4
-ARB 213,Rhetoric I,1,first,,no Arabic department in the system yet,credits add to 5 but the book total says 4
-ARB 214,Arabic Synthetic Phonetics,1,first,,no Arabic department in the system yet,credits add to 5 but the book total says 4
-ARB 221,Research Methods,1,second,,no Arabic department in the system yet,credits add to 6 but the book total says 4
-ARB 222,"Reading, Conversation and Translation",1,second,,no Arabic department in the system yet,credits add to 6 but the book total says 4
-ARB 223,Arabic Literature II,2,second,,no Arabic department in the system yet,credits add to 6 but the book total says 4
-ARB 224,Arabic Grammar II,1,second,,no Arabic department in the system yet,credits add to 6 but the book total says 4
-ARB 225,Introduction to Arabic Lexicography,1,second,,no Arabic department in the system yet,credits add to 6 but the book total says 4
+FLS1 211,Phonology of Fulfulde,2,first,NCFU,,
+FLS1 212,Methodology of Teaching Fulfulde II,2,first,NCFU,,
+FLS1 213,Morphology and Syntax of Fulfulde,2,first,NCFU,,
+FLS1 221,Fulfulde Prose,1,second,NCFU,,
+FLS1 222,Translation (Theory and Practice),1,second,NCFU,,
+FLS1 223,Fulfulde Composition,2,second,NCFU,,
+ARB 211,Acculturation,2,first,NCAR,,credits add to 5 but the book total says 4
+ARB 212,Arabic Language Methods,1,first,NCAR,,credits add to 5 but the book total says 4
+ARB 213,Rhetoric I,1,first,NCAR,,credits add to 5 but the book total says 4
+ARB 214,Arabic Synthetic Phonetics,1,first,NCAR,,credits add to 5 but the book total says 4
+ARB 221,Research Methods,1,second,NCAR,,credits add to 6 but the book total says 4
+ARB 222,"Reading, Conversation and Translation",1,second,NCAR,,credits add to 6 but the book total says 4
+ARB 223,Arabic Literature II,2,second,NCAR,,credits add to 6 but the book total says 4
+ARB 224,Arabic Grammar II,1,second,NCAR,,credits add to 6 but the book total says 4
+ARB 225,Introduction to Arabic Lexicography,1,second,NCAR,,credits add to 6 but the book total says 4
 ML 211,Reyeenya Mumuye,1,first,NCMU,,Mumuye title - spelling needs typing
 ML 212,Dcrcngmanteninya Mumuye,1,first,NCMU,,Mumuye title - spelling needs typing
 ML 213,Danangruu nee yeebiinyee Mumuye,2,first,NCMU,,Mumuye title - spelling needs typing

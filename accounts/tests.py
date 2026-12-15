@@ -4258,7 +4258,7 @@ class UploadCourseListTests(TestCase):
             os.unlink(f.name)
 
     def test_the_real_nce2_list(self):
-        """The packaged NCE 2 list: 58 courses ready, 34 on hold, nothing duplicated."""
+        """The packaged NCE 2 list: 73 courses ready, 19 on hold, nothing duplicated."""
         import csv, os
         from django.conf import settings
         path = os.path.join(settings.BASE_DIR, 'accounts', 'data', 'nce2_courses.csv')
@@ -4267,23 +4267,25 @@ class UploadCourseListTests(TestCase):
         codes = [r['code'].replace(' ', '').upper() for r in rows]
         self.assertEqual(len(codes), len(set(codes)), 'a course appears twice in the list')
         live = [r for r in rows if not r['hold']]
-        self.assertEqual((len(rows), len(live)), (92, 58))
+        self.assertEqual((len(rows), len(live)), (92, 73))
         # every hold has a reason, and every live row is complete
         for r in live:
             self.assertTrue(r['credits'] and r['departments'] and r['semester'] in ('first', 'second'), r['code'])
         # run it against departments carrying the real short codes
         nce = Faculty.objects.get(short_name='NCE')
-        for short in ('NCEN', 'NCHA', 'NCIS', 'NCMU', 'NCSC'):
+        for short in ('NCEN', 'NCHA', 'NCIS', 'NCMU', 'NCSC', 'NCAR', 'NCFU'):
             Department.objects.create(faculty=nce, name=short, short_name=short)
         from io import StringIO
         from django.core.management import call_command
         out = StringIO()
         call_command('upload_course_list', path, level='NCE2', commit=True, stdout=out)
         text = out.getvalue()
-        self.assertIn('Held back: 34', text)
-        self.assertEqual(Course.objects.count(), 58)
+        self.assertIn('Held back: 19', text)
+        self.assertEqual(Course.objects.count(), 73)
         self.assertEqual(CourseOffering.objects.filter(level=self.nce2).values('course', 'department').distinct().count(),
                          CourseOffering.objects.count())
+        self.assertEqual(set(CourseOffering.objects.filter(course__code__startswith='ARB').values_list('department__short_name', flat=True)), {'NCAR'})
+        self.assertEqual(set(CourseOffering.objects.filter(course__code__startswith='FLS1').values_list('department__short_name', flat=True)), {'NCFU'})
         again = StringIO()
         call_command('upload_course_list', path, level='NCE2', commit=True, stdout=again)
-        self.assertIn('Courses:   0 new, 58 already there', again.getvalue())
+        self.assertIn('Courses:   0 new, 73 already there', again.getvalue())
