@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, course_views, app_manager_views, exam_officer_views, bursar_views, registrar_views, provost_views
+from . import views, course_views, app_manager_views, exam_officer_views, bursar_views, registrar_views, provost_views, exam_officer_course_views
 
 
 app_name = 'accounts'
@@ -61,6 +61,13 @@ urlpatterns = [
     path('exam-officer/staff/<int:staff_id>/assign/', exam_officer_views.assign_staff_course, name='exam_officer_assign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/unassign/<int:assignment_id>/', exam_officer_views.unassign_staff_course, name='exam_officer_unassign_staff_course'),
     path('exam-officer/staff/<int:staff_id>/toggle-lock/', exam_officer_views.toggle_staff_lock, name='exam_officer_toggle_staff_lock'),
+    path('exam-officer/courses/', exam_officer_course_views.exam_officer_courses, name='exam_officer_courses'),
+    path('exam-officer/courses/new/', exam_officer_course_views.exam_officer_add_courses, name='exam_officer_add_courses'),
+    path('exam-officer/courses/<int:pk>/', exam_officer_course_views.exam_officer_course, name='exam_officer_course'),
+    path('exam-officer/courses/<int:pk>/edit/', exam_officer_course_views.exam_officer_course_edit, name='exam_officer_course_edit'),
+    path('exam-officer/courses/<int:pk>/offer/', exam_officer_course_views.exam_officer_course_offer, name='exam_officer_course_offer'),
+    path('exam-officer/courses/<int:pk>/offerings/<int:offering_id>/toggle/', exam_officer_course_views.exam_officer_offering_toggle, name='exam_officer_offering_toggle'),
+    path('exam-officer/courses/<int:pk>/toggle/', exam_officer_course_views.exam_officer_course_toggle, name='exam_officer_course_toggle'),
     path('exam-officer/create-student/', exam_officer_views.create_student, name='exam_officer_create_student'),
     path('exam-officer/students/', exam_officer_views.student_list, name='exam_officer_students'),
     path('exam-officer/outstanding-courses/', exam_officer_views.outstanding_courses, name='exam_officer_outstanding_courses'),

@@ -14,29 +14,14 @@ Safe to run again: a course or offering that already exists is left alone. A cou
 The preview runs exactly the same steps as the real run and then undoes them, so what you see is what you get.
 """
 import csv
-import difflib
 import re
 from collections import Counter
 
 from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
-from accounts.models import Course, CourseOffering, Department, Level
-
-SUFFIX = {'degree': '_DEG', 'nd': '_ND', 'nce': '_NCE'}
-
-
-def key(code):
-    """Compare codes ignoring spaces and case, so 'POL 211' and 'pol211 ' are the same."""
-    return re.sub(r'\s+', '', code or '').upper()
-
-
-def tidy(text):
-    return re.sub(r'\s+', ' ', (text or '').strip())
-
-
-class Held(Exception):
-    """A row that is not uploaded, with the reason."""
+from accounts.course_tools import Held, existing_courses, find_or_create_course, key, tidy
+from accounts.models import CourseOffering, Department, Level
 
 
 class Command(BaseCommand):
@@ -76,9 +61,7 @@ class Command(BaseCommand):
         held, per_dept, notes = [], Counter(), []
         with transaction.atomic():
             # everything below is saved only when --commit; otherwise it is rolled back at the end
-            existing = {}
-            for c in Course.objects.all():
-                existing.setdefault(key(c.code), []).append(c)
+            existing = existing_courses()
 
             for n, row in enumerate(rows, start=2):
                 code = tidy(row.get('code'))
@@ -99,7 +82,7 @@ class Command(BaseCommand):
                         raise Held(f'credits {credits} is not sensible')
 
                     depts = self.resolve_departments(tidy(row.get('departments')), by_short, departments)
-                    course, state = self.find_or_create_course(code, title, credits, semester, programme, existing)
+                    course, state = find_or_create_course(code, title, credits, semester, programme, existing)
                     stats['courses_new' if state == 'new' else 'courses_existing'] += 1
                     made = 0
                     for d in depts:
@@ -143,33 +126,3 @@ class Command(BaseCommand):
                 raise Held(f"department code '{short}' matches more than one department")
             out.append(found[0])
         return out
-
-    @staticmethod
-    def find_or_create_course(code, title, credits, semester, programme, existing):
-        """Reuse a course of the same programme and never change it. A code owned by another programme
-        gets its own code with the _NCE / _ND / _DEG suffix, as the earlier uploads did."""
-        def programmes(c):
-            return {o.department.faculty.programme_type for o in c.offerings.select_related('department__faculty')}
-
-        def reuse(c):
-            if c.semester != semester:
-                raise Held(f"code {c.code} already exists in the {c.semester} semester")
-            if difflib.SequenceMatcher(None, c.title.lower(), title.lower()).ratio() < 0.5:
-                raise Held(f"code {c.code} is already used by a different course: '{c.title}'")
-            return c, 'exists'
-
-        other_programme = False
-        for c in existing.get(key(code), []):
-            progs = programmes(c)
-            if progs and progs != {programme}:
-                other_programme = True
-                continue
-            return reuse(c)
-        if other_programme:
-            code = f"{code}{SUFFIX[programme]}"
-            for c in existing.get(key(code), []):
-                return reuse(c)
-        course = Course.objects.create(code=code, title=title, credits=credits, semester=semester,
-                                       created_by=None, is_active=True)
-        existing.setdefault(key(code), []).append(course)
-        return course, 'new'

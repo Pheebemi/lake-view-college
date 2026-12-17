@@ -4289,3 +4289,310 @@ class UploadCourseListTests(TestCase):
         again = StringIO()
         call_command('upload_course_list', path, level='NCE2', commit=True, stdout=again)
         self.assertIn('Courses:   0 new, 73 already there', again.getvalue())
+
+
+class ExamOfficerCoursesTests(TestCase):
+    """The exam officer adds courses, offers them to departments and levels, and stops or restarts them."""
+
+    @classmethod
+    def setUpTestData(cls):
+        nce = Faculty.objects.create(name='NCE Education', short_name='NCE', programme_type='nce')
+        deg = Faculty.objects.create(name='Faculty of Arts', short_name='ART', programme_type='degree')
+        nd = Faculty.objects.create(name='School of Diploma', short_name='SDS', programme_type='nd')
+        cls.pc = Department.objects.create(faculty=nce, name='Pol and CRS', short_name='NCPC')
+        cls.ps = Department.objects.create(faculty=nce, name='Pol and English', short_name='NCPS')
+        cls.be = Department.objects.create(faculty=nce, name='Business Ed', short_name='NCBE')
+        cls.pol = Department.objects.create(faculty=deg, name='Political Science', short_name='POL')
+        cls.dph = Department.objects.create(faculty=nd, name='Public Health', short_name='DPH')
+        cls.nce1, _ = Level.objects.get_or_create(name='NCE1', defaults={'display_name': 'NCE 1', 'order': 3, 'programme_type': 'nce'})
+        cls.nce2, _ = Level.objects.get_or_create(name='NCE2', defaults={'display_name': 'NCE 2', 'order': 4, 'programme_type': 'nce'})
+        cls.l200, _ = Level.objects.get_or_create(name='200', defaults={'display_name': '200 Level', 'order': 12, 'programme_type': 'degree'})
+        cls.nd1, _ = Level.objects.get_or_create(name='ND1', defaults={'display_name': 'ND 1', 'order': 1, 'programme_type': 'nd'})
+        cls.officer = User.objects.create_user(username='eo_nce', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.officer, defaults=dict(staff_id='EXO-9', can_manage_nce=True))
+        cls.degree_officer = User.objects.create_user(username='eo_deg', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=cls.degree_officer, defaults=dict(staff_id='EXO-8', can_manage_degree=True))
+        cls.url_list = reverse('accounts:exam_officer_courses')
+        cls.url_add = reverse('accounts:exam_officer_add_courses')
+
+    def setUp(self):
+        self.client.force_login(self.officer)
+
+    def post_add(self, rows, programme='nce', levels=None, depts=None, **extra):
+        data = {'programme': programme, 'levels': [x.id for x in (levels or [self.nce2])],
+                'departments': [x.id for x in (depts or [self.pc, self.ps])],
+                'code': [r[0] for r in rows], 'title': [r[1] for r in rows],
+                'credits': [r[2] for r in rows], 'semester': [r[3] if len(r) > 3 else 'first' for r in rows]}
+        data.update(extra)
+        return self.client.post(self.url_add, data)
+
+    def make_course(self, code='POL 211', title='Intro to Classical Political Thought', credits=1, semester='first',
+                    depts=None, level=None):
+        c = Course.objects.create(code=code, title=title, credits=credits, semester=semester)
+        for d in (depts if depts is not None else [self.pc]):
+            CourseOffering.objects.create(course=c, department=d, level=level or self.nce2)
+        return c
+
+    # ---- who can open it
+    def test_only_the_exam_officer_gets_in(self):
+        c = self.make_course()
+        urls = [self.url_list, self.url_add, reverse('accounts:exam_officer_course', args=[c.id])]
+        posts = [reverse('accounts:exam_officer_course_edit', args=[c.id]), reverse('accounts:exam_officer_course_offer', args=[c.id]),
+                 reverse('accounts:exam_officer_course_toggle', args=[c.id]),
+                 reverse('accounts:exam_officer_offering_toggle', args=[c.id, c.offerings.first().id])]
+        for t in ('student', 'staff', 'bursar', 'application_manager', 'provost', 'admin', 'applicant'):
+            self.client.force_login(User.objects.create_user(username=f'z_{t}', password='x', user_type=t, is_verified=True))
+            for u in urls:
+                r = self.client.get(u)
+                self.assertNotEqual(r.status_code, 200, f'{t} {u}')
+            for u in posts:
+                self.client.post(u, {'title': 'Hacked'})
+            self.client.logout()
+        self.assertEqual(self.client.get(self.url_list).status_code, 302)
+        c.refresh_from_db()
+        self.assertEqual((c.title, c.is_active, c.offerings.filter(is_active=True).count()), ('Intro to Classical Political Thought', True, 1))
+
+    def test_sidebar_has_a_courses_link(self):
+        r = self.client.get(reverse('accounts:exam_officer_dashboard'))
+        self.assertContains(r, f'href="{self.url_list}"')
+
+    # ---- the list
+    def test_list_search_and_filters(self):
+        self.make_course('POL 211', 'Classical Thought', depts=[self.pc, self.ps])
+        self.make_course('BED 211', 'Financial Accounting', depts=[self.be])
+        self.make_course('HAU 111', 'Hausa History', depts=[self.be], level=self.nce1)
+        self.make_course('NOONE 1', 'Nobody Takes This', depts=[])
+        names = lambda **q: sorted(c.code for c in self.client.get(self.url_list, q).context['page_obj'])
+        self.assertEqual(names(), ['BED 211', 'HAU 111', 'NOONE 1', 'POL 211'])
+        self.assertEqual(names(q='financ'), ['BED 211'])
+        self.assertEqual(names(q='hau 1'), ['HAU 111'])
+        self.assertEqual(names(level=self.nce1.id), ['HAU 111'])
+        self.assertEqual(names(department=self.ps.id), ['POL 211'])
+        self.assertEqual(names(department=self.be.id, level=self.nce2.id), ['BED 211'])   # one offering must match both
+        self.assertEqual(names(status='nobody'), ['NOONE 1'])
+        Course.objects.filter(code='BED 211').update(is_active=False)
+        self.assertEqual(names(status='stopped'), ['BED 211'])
+        self.assertContains(self.client.get(self.url_list), 'Not offered to anyone yet')
+
+    def test_list_only_shows_the_officers_own_programmes(self):
+        self.make_course('POL 211', depts=[self.pc])
+        self.make_course('POL 311', 'Degree Political Theory', depts=[self.pol], level=self.l200)
+        self.assertEqual([c.code for c in self.client.get(self.url_list).context['page_obj']], ['POL 211'])
+        self.client.force_login(self.degree_officer)
+        self.assertEqual([c.code for c in self.client.get(self.url_list).context['page_obj']], ['POL 311'])
+
+    # ---- adding
+    def test_add_several_courses_to_several_departments(self):
+        r = self.post_add([('POL 211', 'Classical Thought', '1', 'first'), ('POL 221', 'Modern Thought', '2', 'second'), ('', '', '', 'first')])
+        self.assertRedirects(r, self.url_list, fetch_redirect_response=False)
+        self.assertEqual(Course.objects.count(), 2)
+        self.assertEqual(CourseOffering.objects.count(), 4)
+        c = Course.objects.get(code='POL 221')
+        self.assertEqual((c.credits, c.semester, c.is_active, c.created_by), (2, 'second', True, self.officer))
+        self.assertEqual(set(c.offerings.values_list('department__short_name', 'level__name')), {('NCPC', 'NCE2'), ('NCPS', 'NCE2')})
+
+    def test_add_to_several_levels(self):
+        self.post_add([('GSE 111', 'General English', '1')], levels=[self.nce1, self.nce2], depts=[self.pc])
+        self.assertEqual(set(CourseOffering.objects.values_list('level__name', flat=True)), {'NCE1', 'NCE2'})
+
+    def test_saving_twice_adds_nothing_new(self):
+        rows = [('POL 211', 'Classical Thought', '1')]
+        self.post_add(rows)
+        self.post_add(rows)
+        self.assertEqual((Course.objects.count(), CourseOffering.objects.count()), (1, 2))
+
+    def test_mistakes_save_nothing_and_keep_what_was_typed(self):
+        cases = {
+            'no programme': dict(programme=''),
+            'no level': dict(levels=[]),
+            'no department': dict(depts=[]),
+        }
+        for label, kw in cases.items():
+            kwargs = dict(kw)
+            r = self.client.post(self.url_add, {
+                'programme': kwargs.get('programme', 'nce'), 'levels': [] if 'levels' in kwargs else [self.nce2.id],
+                'departments': [] if 'depts' in kwargs else [self.pc.id],
+                'code': ['POL 211'], 'title': ['Classical Thought'], 'credits': ['1'], 'semester': ['first']})
+            self.assertEqual(r.status_code, 200, label)
+            self.assertEqual(Course.objects.count(), 0, label)
+            self.assertContains(r, 'Classical Thought')
+        for label, row in {'no title': ('POL 1', '', '2'), 'no code': ('', 'T', '2'), 'bad credits': ('POL 1', 'T', 'two'),
+                           'huge credits': ('POL 1', 'T', '99'), 'zero credits': ('POL 1', 'T', '0')}.items():
+            r = self.post_add([row])
+            self.assertEqual(r.status_code, 200, label)
+            self.assertEqual(Course.objects.count(), 0, label)
+        self.assertEqual(self.post_add([('', '', '')]).status_code, 200)                      # nothing typed
+        self.assertContains(self.post_add([('', '', '')]), 'Type at least one course')
+
+    def test_one_bad_line_stops_the_whole_save(self):
+        r = self.post_add([('POL 211', 'Classical Thought', '1'), ('POL 221', 'Modern Thought', 'x')])
+        self.assertEqual((r.status_code, Course.objects.count()), (200, 0))
+        self.assertContains(r, 'Type the credits as a number')
+        self.assertContains(r, 'Nothing was saved')
+
+    def test_a_clash_on_a_later_line_undoes_the_earlier_lines(self):
+        self.make_course('POL 311', 'Totally Different Subject Here', depts=[self.be])
+        r = self.post_add([('POL 211', 'Classical Thought', '1'), ('POL 311', 'Intro to Something Else', '1')])
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(sorted(Course.objects.values_list('code', flat=True)), ['POL 311'])      # POL 211 was not kept
+        self.assertEqual(CourseOffering.objects.count(), 1)
+        self.assertContains(r, 'already used by a different course')
+
+    def test_same_code_typed_twice_is_refused(self):
+        r = self.post_add([('POL 211', 'One', '1'), ('pol211', 'Two', '1')])
+        self.assertEqual((r.status_code, Course.objects.count()), (200, 0))
+        self.assertContains(r, 'typed twice')
+
+    def test_level_or_department_from_another_programme_is_refused(self):
+        for kw in (dict(levels=[self.l200]), dict(depts=[self.pol]), dict(levels=[self.nd1]), dict(depts=[self.dph])):
+            r = self.post_add([('POL 211', 'Classical Thought', '1')], **kw)
+            self.assertEqual((r.status_code, Course.objects.count(), CourseOffering.objects.count()), (200, 0, 0))
+            self.assertContains(r, 'does not belong to NCE')
+
+    def test_officer_with_several_programmes_still_cannot_mix_them(self):
+        both = User.objects.create_user(username='eo_all', password='x', user_type='exam_officer', is_verified=True)
+        ExamOfficerProfile.objects.update_or_create(user=both, defaults=dict(
+            staff_id='EXO-7', can_manage_nce=True, can_manage_degree=True, can_manage_nd=True))
+        self.client.force_login(both)
+        for kw in (dict(levels=[self.l200]), dict(depts=[self.pol]), dict(levels=[self.nd1], depts=[self.dph])):
+            r = self.post_add([('POL 211', 'Classical Thought', '1')], **kw)       # programme says NCE
+            self.assertEqual((r.status_code, Course.objects.count(), CourseOffering.objects.count()), (200, 0, 0))
+            self.assertContains(r, 'does not belong to NCE')
+        c = self.make_course('POL 311', 'Other Course Here', depts=[self.pc])
+        url = reverse('accounts:exam_officer_course_offer', args=[c.id])
+        self.client.post(url, {'programme': 'nce', 'levels': [self.l200.id], 'departments': [self.pol.id]})
+        self.assertEqual(c.offerings.count(), 1)
+
+    def test_officer_cannot_add_for_a_programme_they_do_not_look_after(self):
+        r = self.post_add([('POL 311', 'Degree Theory', '3')], programme='degree', levels=[self.l200], depts=[self.pol])
+        self.assertEqual((r.status_code, Course.objects.count()), (200, 0))
+        self.assertContains(r, 'not set up')
+        self.client.force_login(self.degree_officer)
+        self.post_add([('POL 311', 'Degree Theory', '3')], programme='degree', levels=[self.l200], depts=[self.pol])
+        self.assertEqual(Course.objects.count(), 1)
+
+    def test_existing_course_is_reused_and_a_clash_is_explained(self):
+        old = self.make_course('POL 211', 'Classical Thought', credits=3, depts=[self.pc])
+        self.post_add([('POL 211', 'Classical Thought', '1')], depts=[self.ps])              # same course: only the new offering
+        self.assertEqual(Course.objects.count(), 1)
+        old.refresh_from_db()
+        self.assertEqual(old.credits, 3)                                                      # never changed
+        self.assertEqual(old.offerings.count(), 2)
+        r = self.post_add([('POL 211', 'Totally Different Subject Here', '1')])
+        self.assertEqual((r.status_code, Course.objects.count()), (200, 1))
+        self.assertContains(r, 'already used by a different course')
+
+    def test_code_owned_by_a_degree_course_gets_its_own_nce_code_and_says_so(self):
+        deg = self.make_course('POL 211', 'Degree Political Theory', credits=3, depts=[self.pol], level=self.l200)
+        r = self.post_add([('POL 211', 'Classical Thought', '1')], depts=[self.pc], follow=False)
+        self.assertEqual(Course.objects.filter(code='POL 211_NCE').count(), 1)
+        deg.refresh_from_db()
+        self.assertEqual(deg.title, 'Degree Political Theory')
+        self.assertFalse(CourseOffering.objects.filter(course=deg, department=self.pc).exists())
+        page = self.client.get(self.url_list)
+        self.assertContains(page, 'POL 211_NCE')
+
+    def test_a_stopped_offering_is_started_again_by_adding_it(self):
+        c = self.make_course()
+        o = c.offerings.get()
+        o.is_active = False
+        o.save()
+        self.post_add([('POL 211', 'Intro to Classical Political Thought', '1')], depts=[self.pc])
+        o.refresh_from_db()
+        self.assertTrue(o.is_active)
+
+    # ---- the course page
+    def test_course_page_shows_offerings(self):
+        c = self.make_course(depts=[self.pc, self.ps])
+        r = self.client.get(reverse('accounts:exam_officer_course', args=[c.id]))
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'Pol and CRS')
+        self.assertContains(r, 'Pol and English')
+        self.assertContains(r, 'Who takes this course')
+
+    def test_degree_officer_cannot_open_an_nce_course(self):
+        c = self.make_course(depts=[self.pc])
+        self.client.force_login(self.degree_officer)
+        self.assertEqual(self.client.get(reverse('accounts:exam_officer_course', args=[c.id])).status_code, 404)
+        self.client.post(reverse('accounts:exam_officer_course_toggle', args=[c.id]))
+        self.client.post(reverse('accounts:exam_officer_course_edit', args=[c.id]), {'title': 'Hacked'})
+        c.refresh_from_db()
+        self.assertEqual((c.is_active, c.title), (True, 'Intro to Classical Political Thought'))
+
+    def test_offer_to_more_departments_and_levels(self):
+        c = self.make_course(depts=[self.pc])
+        url = reverse('accounts:exam_officer_course_offer', args=[c.id])
+        self.client.post(url, {'programme': 'nce', 'levels': [self.nce2.id, self.nce1.id], 'departments': [self.pc.id, self.be.id]})
+        self.assertEqual(c.offerings.count(), 4)                                              # the old one is not doubled
+        self.client.post(url, {'programme': 'nce', 'levels': [self.nce2.id], 'departments': [self.pc.id]})
+        self.assertEqual(c.offerings.count(), 4)
+
+    def test_offer_refuses_other_programmes_and_empty_ticks(self):
+        c = self.make_course(depts=[self.pc])
+        url = reverse('accounts:exam_officer_course_offer', args=[c.id])
+        self.client.post(url, {'programme': 'nce', 'levels': [self.nce2.id], 'departments': [self.pol.id]})
+        self.client.post(url, {'programme': 'degree', 'levels': [self.l200.id], 'departments': [self.pol.id]})   # not their programme
+        self.client.post(url, {'programme': 'nce', 'levels': [], 'departments': [self.be.id]})
+        self.assertEqual(c.offerings.count(), 1)
+
+    def test_stop_and_start_an_offering_and_a_course(self):
+        c = self.make_course(depts=[self.pc, self.ps])
+        o = c.offerings.get(department=self.pc)
+        self.client.post(reverse('accounts:exam_officer_offering_toggle', args=[c.id, o.id]))
+        o.refresh_from_db()
+        self.assertFalse(o.is_active)
+        self.client.post(reverse('accounts:exam_officer_offering_toggle', args=[c.id, o.id]))
+        o.refresh_from_db()
+        self.assertTrue(o.is_active)
+        self.client.post(reverse('accounts:exam_officer_course_toggle', args=[c.id]))
+        c.refresh_from_db()
+        self.assertFalse(c.is_active)
+        self.client.post(reverse('accounts:exam_officer_course_toggle', args=[c.id]))
+        c.refresh_from_db()
+        self.assertTrue(c.is_active)
+        self.assertEqual(Course.objects.count(), 1)                                           # nothing deleted
+
+    def test_cannot_toggle_an_offering_of_another_course(self):
+        a, b = self.make_course('A 1', 'Aaa Aaa'), self.make_course('B 1', 'Bbb Bbb')
+        self.client.post(reverse('accounts:exam_officer_offering_toggle', args=[a.id, b.offerings.get().id]))
+        self.assertTrue(b.offerings.get().is_active)
+
+    def test_changes_need_a_post(self):
+        c = self.make_course()
+        for name, args in (('exam_officer_course_edit', [c.id]), ('exam_officer_course_offer', [c.id]),
+                           ('exam_officer_course_toggle', [c.id]), ('exam_officer_offering_toggle', [c.id, c.offerings.get().id])):
+            self.assertEqual(self.client.get(reverse(f'accounts:{name}', args=args)).status_code, 405, name)
+
+    # ---- editing
+    def test_unused_course_can_be_fully_edited(self):
+        c = self.make_course()
+        r = self.client.post(reverse('accounts:exam_officer_course_edit', args=[c.id]),
+                             {'code': 'POL 299', 'title': 'New Title', 'credits': '3', 'semester': 'second', 'description': 'note'})
+        c.refresh_from_db()
+        self.assertEqual((c.code, c.title, c.credits, c.semester, c.description), ('POL 299', 'New Title', 3, 'second', 'note'))
+
+    def test_course_with_results_is_locked_except_the_title(self):
+        c = self.make_course()
+        # a registration is enough to lock it
+        fac = self.pc.faculty
+        user = User.objects.create_user(username='LCE/X/1', password='x', user_type='student', id_number='LCE/X/1', is_verified=True)
+        StudentProfile.objects.update_or_create(user=user, defaults=dict(
+            programme_type='nce', gender='F', faculty=fac, department=self.pc, program='nce', admission_year='2025',
+            current_level=self.nce2, state_of_origin='Taraba', local_government='Jalingo'))
+        CourseRegistration.objects.create(student=StudentProfile.objects.get(user=user), course=c, status='registered')
+        page = self.client.get(reverse('accounts:exam_officer_course', args=[c.id]))
+        self.assertContains(page, 'are locked')
+        self.client.post(reverse('accounts:exam_officer_course_edit', args=[c.id]),
+                         {'code': 'HACK 1', 'title': 'Better Title', 'credits': '9', 'semester': 'second'})
+        c.refresh_from_db()
+        self.assertEqual((c.code, c.credits, c.semester, c.title), ('POL 211', 1, 'first', 'Better Title'))
+
+    def test_edit_cannot_take_another_courses_code_or_empty_the_title(self):
+        a, b = self.make_course('A 1', 'Aaa Aaa'), self.make_course('B 1', 'Bbb Bbb')
+        self.client.post(reverse('accounts:exam_officer_course_edit', args=[a.id]),
+                         {'code': 'b1', 'title': 'Aaa Aaa', 'credits': '1', 'semester': 'first'})
+        a.refresh_from_db()
+        self.assertEqual(a.code, 'A 1')
+        self.client.post(reverse('accounts:exam_officer_course_edit', args=[a.id]), {'code': 'A 1', 'title': '  ', 'credits': '1', 'semester': 'first'})
+        a.refresh_from_db()
+        self.assertEqual(a.title, 'Aaa Aaa')

@@ -49,6 +49,14 @@
                         </a>
                     </li>
 
+                    <li class="sidebar-item">
+                        <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-indigo-500 {% if 'exam_officer_course' in request.resolver_match.url_name or request.resolver_match.url_name == 'exam_officer_add_courses' %}bg-indigo-100 text-indigo-800{% endif %}"
+                            href="{% url 'accounts:exam_officer_courses' %}">
+                            <i class="ti ti-books text-xl"></i>
+                            <span>Courses</span>
+                        </a>
+                    </li>
+
                     {% if STAFF_RESULT_UPLOAD_ENABLED %}
                     <li class="sidebar-item">
                         <a class="sidebar-link gap-3 py-2 px-3 rounded-md w-full flex items-center hover:text-white hover:bg-indigo-500"
