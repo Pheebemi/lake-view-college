@@ -36,6 +36,16 @@
   rel="stylesheet" />
 <style>
   html, body { font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif; }
+  /* Phone and tablet menu: the sidebar slides in over the page. (Written here, not with Tailwind's
+     hs-overlay-open variant, because that variant is not available on this site.) */
+  @media (max-width: 1279.98px) {
+    #application-sidebar-brand { transition: transform .3s ease; }
+    #application-sidebar-brand.sidebar-open { transform: translateX(0) !important; box-shadow: 0 0 40px rgba(0,0,0,.3); }
+  }
+  .sidebar-backdrop { position: fixed; inset: 0; z-index: 998; background: rgba(15,23,42,.5); opacity: 0;
+                      visibility: hidden; transition: opacity .3s ease, visibility 0s linear .3s; }
+  .sidebar-backdrop.show { opacity: 1; visibility: visible; transition: opacity .3s ease, visibility 0s; }
+  body.sidebar-lock { overflow: hidden; }
 </style>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@2.44.0/tabler-icons.min.css">
 <!-- Core Css -->
@@ -119,6 +129,55 @@
   }
   if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', run); }
   else { run(); }
+})();
+</script>
+<script>
+/* Menu button on phones and tablets: open and close the sidebar. Needs no outside library. */
+(function () {
+  var sidebar = document.getElementById('application-sidebar-brand');
+  if (!sidebar) { return; }
+  var buttons = document.querySelectorAll('[data-sidebar-toggle]');
+  var backdrop = document.createElement('div');
+  backdrop.className = 'sidebar-backdrop';
+  document.body.appendChild(backdrop);
+  var desktop = window.matchMedia('(min-width: 1280px)');
+  var hideTimer = null;
+
+  function setButtons(open) {
+    for (var i = 0; i < buttons.length; i++) { buttons[i].setAttribute('aria-expanded', open ? 'true' : 'false'); }
+  }
+  function open() {
+    clearTimeout(hideTimer);
+    sidebar.classList.remove('hidden');
+    void sidebar.offsetWidth;                          /* let the browser see it before it slides in */
+    sidebar.classList.add('sidebar-open');
+    backdrop.classList.add('show');
+    document.body.classList.add('sidebar-lock');
+    setButtons(true);
+  }
+  function close() {
+    sidebar.classList.remove('sidebar-open');
+    backdrop.classList.remove('show');
+    document.body.classList.remove('sidebar-lock');
+    setButtons(false);
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(function () {
+      if (!desktop.matches && !sidebar.classList.contains('sidebar-open')) { sidebar.classList.add('hidden'); }
+    }, 320);
+  }
+  function isOpen() { return sidebar.classList.contains('sidebar-open'); }
+
+  for (var i = 0; i < buttons.length; i++) {
+    buttons[i].addEventListener('click', function (e) { e.preventDefault(); isOpen() ? close() : open(); });
+  }
+  backdrop.addEventListener('click', close);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && isOpen()) { close(); } });
+  sidebar.addEventListener('click', function (e) {
+    var link = e.target.closest ? e.target.closest('a[href]') : null;
+    if (link && isOpen() && !desktop.matches) { close(); }
+  });
+  var onResize = function () { if (desktop.matches && isOpen()) { close(); } };
+  if (desktop.addEventListener) { desktop.addEventListener('change', onResize); } else { desktop.addListener(onResize); }
 })();
 </script>
 <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>

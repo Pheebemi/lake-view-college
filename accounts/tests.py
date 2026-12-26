@@ -4596,3 +4596,51 @@ class ExamOfficerCoursesTests(TestCase):
         self.client.post(reverse('accounts:exam_officer_course_edit', args=[a.id]), {'code': 'A 1', 'title': '  ', 'credits': '1', 'semester': 'first'})
         a.refresh_from_db()
         self.assertEqual(a.title, 'Aaa Aaa')
+
+
+class MobileMenuTests(TestCase):
+    """The phone menu button works on every dashboard. It must not depend on Preline's hs-overlay-open style,
+    which this site does not have: with it the menu opened but stayed off the screen."""
+
+    @classmethod
+    def setUpTestData(cls):
+        nce = Faculty.objects.create(name='NCE Education', short_name='NCE', programme_type='nce')
+        cls.dept = Department.objects.create(faculty=nce, name='Pol and CRS', short_name='NCPC')
+        cls.nce2, _ = Level.objects.get_or_create(name='NCE2', defaults={'display_name': 'NCE 2', 'order': 4, 'programme_type': 'nce'})
+        cls.session = make_session('2026/2027', 2026, active=True)
+        users = {}
+        for t in ('student', 'staff', 'exam_officer', 'bursar', 'application_manager', 'provost', 'admin'):
+            users[t] = User.objects.create_user(username=f'mm_{t}', password='x', user_type=t, is_verified=True,
+                                                first_name='Demo', last_name=t, id_number=f'LCE/MM/{t}' if t == 'student' else None)
+        StudentProfile.objects.update_or_create(user=users['student'], defaults=dict(
+            programme_type='nce', gender='F', faculty=nce, department=cls.dept, program='nce', admission_year='2025',
+            current_level=cls.nce2, current_session=cls.session, state_of_origin='Taraba', local_government='Jalingo'))
+        StaffProfile.objects.update_or_create(user=users['staff'], defaults=dict(
+            department=cls.dept, faculty=nce, staff_id='MM-S', staff_type='academic', qualification='MSc',
+            date_employed=datetime.date(2020, 1, 1)))
+        ExamOfficerProfile.objects.update_or_create(user=users['exam_officer'], defaults=dict(staff_id='MM-E', can_manage_nce=True))
+        cls.users = users
+        cls.dashboards = {
+            'student': reverse('dashboard:student_dashboard'), 'staff': reverse('dashboard:staff_dashboard'),
+            'exam_officer': reverse('accounts:exam_officer_dashboard'), 'bursar': reverse('accounts:bursar_dashboard'),
+            'application_manager': reverse('accounts:app_manager_dashboard'), 'provost': reverse('accounts:provost_dashboard'),
+            'admin': reverse('dashboard:admin_dashboard'),
+        }
+
+    def test_every_dashboard_has_the_button_the_sidebar_and_the_menu_script(self):
+        for t, url in self.dashboards.items():
+            self.client.force_login(self.users[t])
+            r = self.client.get(url, follow=True)
+            self.assertEqual(r.status_code, 200, t)
+            html = r.content.decode()
+            self.assertIn('id="application-sidebar-brand"', html, t)
+            self.assertIn('data-sidebar-toggle', html, t)
+            self.assertIn('id="headerCollapse"', html, t)
+            self.assertIn("classList.add('sidebar-open')", html, t)         # the script that slides the menu in
+            self.assertIn('#application-sidebar-brand.sidebar-open', html, t)  # and the style that shows it
+            self.client.logout()
+
+    def test_the_button_is_not_left_to_preline(self):
+        self.client.force_login(self.users['bursar'])
+        html = self.client.get(self.dashboards['bursar']).content.decode()
+        self.assertNotIn('data-hs-overlay', html)
